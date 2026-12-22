@@ -108,10 +108,26 @@ export function HistoryView({
               </div>
 
               <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap' }}>
-                <span className="hud-chip">肩膀放鬆 {s.summary.metrics.shoulder.avgScore}</span>
-                <span className="hud-chip">左手腕 {s.summary.metrics.leftWrist.avgScore}</span>
-                <span className="hud-chip">運弓直度 {s.summary.metrics.bowStraightness.avgScore}</span>
-                <span className="hud-chip">右手肘 {s.summary.metrics.rightElbow.avgScore}</span>
+                <span className="hud-chip">肩膀放鬆 {s.summary.metrics.shoulder?.avgScore ?? '--'}</span>
+                {s.summary.metrics.shoulderRest && (
+                  <span className="hud-chip">肩托持琴 {s.summary.metrics.shoulderRest.avgScore}</span>
+                )}
+                <span className="hud-chip">左手腕 {s.summary.metrics.leftWrist?.avgScore ?? '--'}</span>
+                {s.summary.metrics.bowHold && (
+                  <span className="hud-chip">握弓手法 {s.summary.metrics.bowHold.avgScore}</span>
+                )}
+                <span className="hud-chip">運弓直度 {s.summary.metrics.bowStraightness?.avgScore ?? '--'}</span>
+                <span className="hud-chip">右手肘 {s.summary.metrics.rightElbow?.avgScore ?? '--'}</span>
+                {s.summary.musicalSummary && s.summary.musicalSummary.evaluatedNotes > 0 && (
+                  <>
+                    <span className="hud-chip demo">
+                      音準 {s.summary.musicalSummary.intonationScore} 分
+                    </span>
+                    <span className="hud-chip demo">
+                      節拍 {s.summary.musicalSummary.rhythmScore} 分
+                    </span>
+                  </>
+                )}
               </div>
 
               {s.feedback && (

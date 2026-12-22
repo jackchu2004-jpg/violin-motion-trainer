@@ -1,4 +1,11 @@
 import type { PitchResult, ViolinString } from '../types/violin';
+import {
+  assignViolinStringAndFinger,
+  centsBetween,
+  freqToMidiFloat,
+  midiToFreq,
+  midiToNoteName,
+} from '../music/noteUtils';
 
 export const OPEN_STRING_FREQS: Record<ViolinString, number> = {
   G: 196.0,
@@ -7,13 +14,14 @@ export const OPEN_STRING_FREQS: Record<ViolinString, number> = {
   E: 659.25,
 };
 
-const MIN_FREQ = 170;
-const MAX_FREQ = 740;
+const MIN_FREQ = 175;
+const MAX_FREQ = 1600; // Covers violin G3 (196 Hz) through G6 (1568 Hz)
 const RMS_GATE = 0.012;
 const YIN_THRESHOLD = 0.18;
 
 /**
- * Pure YIN-based pitch detector tuned for violin open strings (G3..E5).
+ * Pure YIN-based pitch detector covering full beginner-to-intermediate violin range
+ * (G3..G6) with both open-string lock and chromatic note identification.
  */
 export function detectPitchFromBuffer(
   buffer: Float32Array,
@@ -30,6 +38,10 @@ export function detectPitchFromBuffer(
       detectedString: null,
       frequency: null,
       centsOff: null,
+      midiNote: null,
+      noteName: null,
+      chromaticCents: null,
+      inferredString: null,
       clarity: 0,
       rms,
     };
@@ -38,7 +50,17 @@ export function detectPitchFromBuffer(
   const minTau = Math.max(2, Math.floor(sampleRate / MAX_FREQ));
   const maxTau = Math.min(Math.floor(n / 2) - 1, Math.ceil(sampleRate / MIN_FREQ));
   if (maxTau <= minTau) {
-    return { detectedString: null, frequency: null, centsOff: null, clarity: 0, rms };
+    return {
+      detectedString: null,
+      frequency: null,
+      centsOff: null,
+      midiNote: null,
+      noteName: null,
+      chromaticCents: null,
+      inferredString: null,
+      clarity: 0,
+      rms,
+    };
   }
 
   const diff = new Float32Array(maxTau + 1);
@@ -58,7 +80,6 @@ export function detectPitchFromBuffer(
     cmnd[tau] = runningSum > 0 ? (d * tau) / runningSum : 1;
   }
 
-  // Find first local minimum below YIN_THRESHOLD in [minTau, maxTau]
   let bestTau = -1;
   for (let tau = minTau; tau <= maxTau; tau++) {
     if (cmnd[tau] < YIN_THRESHOLD) {
@@ -70,7 +91,6 @@ export function detectPitchFromBuffer(
     }
   }
 
-  // Fallback to global minimum in valid range
   if (bestTau === -1) {
     let minVal = Infinity;
     for (let tau = minTau; tau <= maxTau; tau++) {
@@ -84,13 +104,16 @@ export function detectPitchFromBuffer(
         detectedString: null,
         frequency: null,
         centsOff: null,
+        midiNote: null,
+        noteName: null,
+        chromaticCents: null,
+        inferredString: null,
         clarity: Math.max(0, 1 - minVal),
         rms,
       };
     }
   }
 
-  // Parabolic interpolation around bestTau
   let refinedTau = bestTau;
   if (bestTau > minTau && bestTau < maxTau) {
     const s0 = cmnd[bestTau - 1];
@@ -105,13 +128,20 @@ export function detectPitchFromBuffer(
   const frequency = sampleRate / refinedTau;
   const clarity = Math.max(0, Math.min(1, 1 - cmnd[bestTau]));
 
-  // Match nearest violin open string
+  // Chromatic identification
+  const midiFloat = freqToMidiFloat(frequency);
+  const midiNote = Math.round(midiFloat);
+  const noteName = midiToNoteName(midiNote);
+  const chromaticCents = Math.round(centsBetween(frequency, midiToFreq(midiNote)));
+  const inferredString = clarity >= 0.6 ? assignViolinStringAndFinger(midiNote).string : null;
+
+  // Match nearest violin open string (backwards compatible)
   let nearest: ViolinString = 'A';
   let minAbsCents = Infinity;
   let signedCents = 0;
 
   for (const str of ['G', 'D', 'A', 'E'] as ViolinString[]) {
-    const cents = 1200 * Math.log2(frequency / OPEN_STRING_FREQS[str]);
+    const cents = centsBetween(frequency, OPEN_STRING_FREQS[str]);
     if (Math.abs(cents) < minAbsCents) {
       minAbsCents = Math.abs(cents);
       signedCents = cents;
@@ -125,6 +155,10 @@ export function detectPitchFromBuffer(
     detectedString,
     frequency,
     centsOff: detectedString ? Math.round(signedCents) : null,
+    midiNote: clarity >= 0.6 ? midiNote : null,
+    noteName: clarity >= 0.6 ? noteName : null,
+    chromaticCents: clarity >= 0.6 ? chromaticCents : null,
+    inferredString,
     clarity,
     rms,
   };
@@ -150,7 +184,9 @@ export class MicrophonePitchMonitor {
           },
         }));
       this.stream = existingStream ? null : stream;
-      const AudioContextCtor = window.AudioContext || (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
+      const AudioContextCtor =
+        window.AudioContext ||
+        (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
       this.audioCtx = new AudioContextCtor();
       const source = this.audioCtx.createMediaStreamSource(stream);
       this.analyser = this.audioCtx.createAnalyser();
@@ -170,6 +206,10 @@ export class MicrophonePitchMonitor {
         detectedString: null,
         frequency: null,
         centsOff: null,
+        midiNote: null,
+        noteName: null,
+        chromaticCents: null,
+        inferredString: null,
         clarity: 0,
         rms: 0,
       };

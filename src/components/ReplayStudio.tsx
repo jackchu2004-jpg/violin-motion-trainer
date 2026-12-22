@@ -79,9 +79,16 @@ export function ReplayStudio({
     for (const frame of session.timeline) {
       if (frame.timeOffsetMs - lastMarkerMs < 900) continue;
       const m = frame.metrics;
-      const alerts = [m.shoulder, m.leftWrist, m.rightElbow, m.bowStraightness].filter(
-        (x) => x.status === 'alert'
-      );
+      const alerts = [
+        m.shoulder,
+        m.shoulderRest,
+        m.leftWrist,
+        m.bowHold,
+        m.rightElbow,
+        m.bowStraightness,
+      ]
+        .filter((x): x is NonNullable<typeof x> => Boolean(x))
+        .filter((x) => x.status === 'alert');
       if (alerts.length > 0) {
         markers.push({
           timeMs: frame.timeOffsetMs,
@@ -129,6 +136,7 @@ export function ReplayStudio({
       calibration,
       trail,
       leftHandLandmarks: frame.leftHandLandmarks,
+      rightHandLandmarks: frame.rightHandLandmarks,
       clearCanvas: Boolean(videoUrl),
     });
   }, [session, currentMs, showSkeleton, calibration, videoUrl]);
@@ -340,10 +348,14 @@ export function ReplayStudio({
             <div className="metrics-grid">
               {[
                 activeFrame.metrics.shoulder,
+                activeFrame.metrics.shoulderRest,
                 activeFrame.metrics.leftWrist,
+                activeFrame.metrics.bowHold,
                 activeFrame.metrics.bowStraightness,
                 activeFrame.metrics.rightElbow,
-              ].map((m) => (
+              ]
+                .filter((m): m is NonNullable<typeof m> => Boolean(m))
+                .map((m) => (
                 <div key={m.key} className={`metric-card ${m.status}`}>
                   <div className="metric-top">
                     <span className="metric-label">{m.label}</span>

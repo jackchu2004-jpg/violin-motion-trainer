@@ -3,6 +3,7 @@ import type {
   IssueKeyframe,
   MetricKey,
   MetricSummaryStats,
+  MusicalAccuracySummary,
   NormalizedLandmark,
   PoseTimelineFrame,
   SessionSummary,
@@ -10,8 +11,17 @@ import type {
 } from '../types/violin';
 
 const MAX_KEYFRAMES = 3;
-const MAX_DURATION_MS = 120_000; // 2 minutes max clip
+const MAX_DURATION_MS = 180_000; // 3 minutes max clip
 const TIMELINE_INTERVAL_MS = 65; // ~15 Hz timeline recording
+
+const ALL_METRIC_KEYS: MetricKey[] = [
+  'shoulder',
+  'shoulderRest',
+  'leftWrist',
+  'bowHold',
+  'rightElbow',
+  'bowStraightness',
+];
 
 function pickSupportedMimeType(): string | undefined {
   if (typeof MediaRecorder === 'undefined') return undefined;
@@ -32,10 +42,9 @@ function pickSupportedMimeType(): string | undefined {
 export function summarizeTimeline(
   timeline: PoseTimelineFrame[],
   modeName: string,
-  durationMs: number
+  durationMs: number,
+  musicalSummary?: MusicalAccuracySummary
 ): SessionSummary {
-  const keys: MetricKey[] = ['shoulder', 'leftWrist', 'rightElbow', 'bowStraightness'];
-
   if (timeline.length === 0) {
     const emptyMetric: MetricSummaryStats = {
       avgScore: 90,
@@ -51,33 +60,35 @@ export function summarizeTimeline(
       frameCount: 0,
       metrics: {
         shoulder: { ...emptyMetric },
+        shoulderRest: { ...emptyMetric },
         leftWrist: { ...emptyMetric },
+        bowHold: { ...emptyMetric },
         rightElbow: { ...emptyMetric },
         bowStraightness: { ...emptyMetric },
       },
+      musicalSummary,
     };
   }
 
   const stringCounts: Record<ViolinString, number> = { G: 0, D: 0, A: 0, E: 0 };
   let overallSum = 0;
 
-  const accum: Record<
+  const accum = {} as Record<
     MetricKey,
     { scoreSum: number; warnCount: number; alertCount: number; worstScore: number; worstText: string }
-  > = {
-    shoulder: { scoreSum: 0, warnCount: 0, alertCount: 0, worstScore: 101, worstText: '--' },
-    leftWrist: { scoreSum: 0, warnCount: 0, alertCount: 0, worstScore: 101, worstText: '--' },
-    rightElbow: { scoreSum: 0, warnCount: 0, alertCount: 0, worstScore: 101, worstText: '--' },
-    bowStraightness: { scoreSum: 0, warnCount: 0, alertCount: 0, worstScore: 101, worstText: '--' },
-  };
+  >;
+  for (const k of ALL_METRIC_KEYS) {
+    accum[k] = { scoreSum: 0, warnCount: 0, alertCount: 0, worstScore: 101, worstText: '--' };
+  }
 
   for (const frame of timeline) {
     const m = frame.metrics;
     stringCounts[m.activeString] = (stringCounts[m.activeString] ?? 0) + 1;
     overallSum += m.overallScore;
 
-    for (const k of keys) {
+    for (const k of ALL_METRIC_KEYS) {
       const ev = m[k];
+      if (!ev) continue;
       const bucket = accum[k];
       bucket.scoreSum += ev.score;
       if (ev.status === 'warning') bucket.warnCount++;
@@ -100,7 +111,7 @@ export function summarizeTimeline(
 
   const n = timeline.length;
   const metrics = {} as Record<MetricKey, MetricSummaryStats>;
-  for (const k of keys) {
+  for (const k of ALL_METRIC_KEYS) {
     const b = accum[k];
     metrics[k] = {
       avgScore: Math.round(b.scoreSum / n),
@@ -117,6 +128,7 @@ export function summarizeTimeline(
     overallScore: Math.round(overallSum / n),
     frameCount: n,
     metrics,
+    musicalSummary,
   };
 }
 
@@ -190,7 +202,7 @@ export class PracticeRecorder {
     if (!this.recording) return false;
     const offsetMs = params.nowMs - this.startTimeMs;
     if (offsetMs >= MAX_DURATION_MS) {
-      return true; // signal max duration reached
+      return true;
     }
 
     if (params.nowMs - this.lastTimelinePushMs >= TIMELINE_INTERVAL_MS) {
@@ -208,15 +220,19 @@ export class PracticeRecorder {
           y: l.y,
           z: l.z,
         })),
+        rightHandLandmarks: params.rightHandLandmarks?.map((l) => ({
+          x: l.x,
+          y: l.y,
+          z: l.z,
+        })),
         metrics: params.metrics,
       });
     }
 
-    // Detect persistent alerts (> 1.2s) to capture up to 3 keyframes
     if (this.keyframes.length < MAX_KEYFRAMES && params.captureSource) {
-      const keys: MetricKey[] = ['shoulder', 'leftWrist', 'rightElbow', 'bowStraightness'];
-      for (const k of keys) {
+      for (const k of ALL_METRIC_KEYS) {
         const ev = params.metrics[k];
+        if (!ev) continue;
         if (ev.status === 'alert') {
           if (this.alertStartedAt[k] === undefined) {
             this.alertStartedAt[k] = params.nowMs;
@@ -250,10 +266,13 @@ export class PracticeRecorder {
     return false;
   }
 
-  async stop(nowMs = performance.now()): Promise<RecorderStopResult> {
+  async stop(
+    nowMs = performance.now(),
+    musicalSummary?: MusicalAccuracySummary
+  ): Promise<RecorderStopResult> {
     if (!this.recording) {
       return {
-        summary: summarizeTimeline([], this.modeName, 0),
+        summary: summarizeTimeline([], this.modeName, 0, musicalSummary),
         timeline: [],
         keyframes: [],
       };
@@ -279,7 +298,12 @@ export class PracticeRecorder {
     }
     this.mediaRecorder = null;
 
-    const summary = summarizeTimeline(this.timeline, this.modeName, durationMs);
+    const summary = summarizeTimeline(
+      this.timeline,
+      this.modeName,
+      durationMs,
+      musicalSummary
+    );
     return {
       summary,
       timeline: this.timeline,

@@ -112,7 +112,9 @@ export function evaluateShoulders(
         : '右肩稍有緊繃，輕輕往下放鬆';
   }
 
-  const score = Math.round(clamp(100 - (maxTension / Math.max(alertThresh * 1.35, 0.05)) * 80, 15, 100));
+  const score = Math.round(
+    clamp(100 - (maxTension / Math.max(alertThresh * 1.35, 0.05)) * 80, 15, 100)
+  );
   const pct = Math.round(maxTension * 100);
 
   return {
@@ -123,6 +125,94 @@ export function evaluateShoulders(
     valueText: pct > 0 ? `抬升 +${pct}%` : '基準平穩',
     hint,
     rawValue: maxTension,
+  };
+}
+
+/**
+ * Evaluates shoulder rest placement & violin hold stability continuously during playing:
+ * - Head/neck lateral tilt (too much left tilt indicates shoulder rest is too low or slipping back)
+ * - Violin scroll elevation / drooping (left wrist dropping far below left shoulder while holding violin)
+ */
+export function evaluateShoulderRest(
+  pose: NormalizedLandmark[],
+  _calibration: CalibrationProfile | null,
+  sensitivity: SensitivityLevel = 'standard'
+): MetricEvaluation {
+  const mult = SENSITIVITY_MULT[sensitivity];
+  const lEar = pose[POSE_IDX.LEFT_EAR];
+  const rEar = pose[POSE_IDX.RIGHT_EAR];
+  const lShoulder = pose[POSE_IDX.LEFT_SHOULDER];
+  const rShoulder = pose[POSE_IDX.RIGHT_SHOULDER];
+  const lWrist = pose[POSE_IDX.LEFT_WRIST];
+
+  const sw = Math.max(dist2D(lShoulder, rShoulder), 0.08);
+
+  // In unmirrored camera space: subject's left ear has larger x than right ear.
+  // Positive headTiltDeg means head tilts toward subject's LEFT shoulder (lEar.y > rEar.y).
+  const dxEar = Math.max(0.02, Math.abs(lEar.x - rEar.x));
+  const dyEar = lEar.y - rEar.y;
+  const headTiltDeg = (Math.atan2(dyEar, dxEar) * 180) / Math.PI;
+
+  const leftWarn = 18 * mult;
+  const leftAlert = 26 * mult;
+  const rightWarn = -14 * mult;
+  const rightAlert = -22 * mult;
+
+  // Check violin scroll drop when left hand is raised in playing zone
+  const isHoldingViolin = lWrist && lWrist.y < lShoulder.y + 0.55 * sw;
+  const scrollDropRatio = isHoldingViolin ? (lWrist.y - lShoulder.y) / sw : 0;
+  const droopWarn = 0.2 * mult;
+  const droopAlert = 0.32 * mult;
+
+  let status: PostureStatus = 'good';
+  let hint = '肩托支撐與持琴水平角度穩定';
+  let penalty = 0;
+
+  if (headTiltDeg >= leftAlert) {
+    status = 'alert';
+    hint = '頭部過度左傾夾琴！請檢查肩托高度是否過低或位置偏後';
+    penalty = Math.max(penalty, 46 + (headTiltDeg - leftAlert) * 1.4);
+  } else if (headTiltDeg <= rightAlert) {
+    status = 'alert';
+    hint = '頭部向右偏斜，請確認腮托與肩托支撐是否貼合鎖骨';
+    penalty = Math.max(penalty, 44 + (rightAlert - headTiltDeg) * 1.4);
+  } else if (headTiltDeg >= leftWarn) {
+    status = 'warning';
+    hint = '頭部略向左歪，試著微調肩托腳高讓頸部自然直立';
+    penalty = Math.max(penalty, 18 + (headTiltDeg - leftWarn) * 2.2);
+  } else if (headTiltDeg <= rightWarn) {
+    status = 'warning';
+    hint = '頭部微向右偏，確認肩托是否居中穩固貼合左胸鎖骨';
+    penalty = Math.max(penalty, 18 + (rightWarn - headTiltDeg) * 2.2);
+  }
+
+  if (isHoldingViolin && scrollDropRatio >= droopAlert) {
+    status = 'alert';
+    hint = '琴頭明顯下垂！請確認肩托未滑落並將琴身水平托穩';
+    penalty = Math.max(penalty, 48 + (scrollDropRatio - droopAlert) * 120);
+  } else if (isHoldingViolin && scrollDropRatio >= droopWarn) {
+    if (status === 'good') status = 'warning';
+    if (penalty < 20) {
+      hint = '琴頭略微下沉，請微調肩托位置托高琴身';
+    }
+    penalty = Math.max(penalty, 22 + (scrollDropRatio - droopWarn) * 110);
+  }
+
+  const score = Math.round(clamp(100 - penalty, 15, 100));
+  const absTilt = Math.round(Math.abs(headTiltDeg));
+  const valueText =
+    isHoldingViolin && scrollDropRatio >= droopWarn
+      ? `琴頭垂 ${Math.round(scrollDropRatio * 100)}%`
+      : `頭傾 ${absTilt}°`;
+
+  return {
+    key: 'shoulderRest',
+    label: '肩托與持琴',
+    status,
+    score,
+    valueText,
+    hint,
+    rawValue: headTiltDeg,
   };
 }
 
@@ -155,11 +245,9 @@ export function evaluateLeftWrist(
   }
 
   const angle = jointAngle2D(lElbow, lWrist, handPoint);
-  // Ideal straight neutral wrist is close to 170-180 deg.
-  // Deviation from 180 deg:
   const dev = Math.max(0, 180 - angle);
-  const warnDev = 22 * mult; // ~158 deg at standard
-  const alertDev = 32 * mult; // ~148 deg at standard
+  const warnDev = 22 * mult;
+  const alertDev = 32 * mult;
 
   let status: PostureStatus = 'good';
   let hint = '左手腕與前臂成一直線，手型漂亮';
@@ -171,7 +259,9 @@ export function evaluateLeftWrist(
     hint = '左手腕微折，留意不要頂住琴頸';
   }
 
-  const score = Math.round(clamp(100 - (dev / Math.max(alertDev * 1.4, 1)) * 82, 15, 100));
+  const score = Math.round(
+    clamp(100 - (dev / Math.max(alertDev * 1.4, 1)) * 82, 15, 100)
+  );
 
   return {
     key: 'leftWrist',
@@ -181,6 +271,122 @@ export function evaluateLeftWrist(
     valueText: `${Math.round(angle)}°`,
     hint,
     rawValue: angle,
+  };
+}
+
+/**
+ * Evaluates Franco-Belgian bow hold posture continuously at playing distance:
+ * - Uses 21-joint MediaPipe rightHandLandmarks when detected (curved pinky, flexible thumb, natural spread)
+ * - Falls back to right wrist flexion/arch check via Pose landmarks when fingers are blurred during fast strokes
+ */
+export function evaluateBowHold(
+  pose: NormalizedLandmark[],
+  rightHand: NormalizedLandmark[] | undefined,
+  _isBowing: boolean,
+  sensitivity: SensitivityLevel = 'standard'
+): MetricEvaluation {
+  const mult = SENSITIVITY_MULT[sensitivity];
+
+  if (rightHand && rightHand.length >= 21) {
+    const handSize = Math.max(dist2D(rightHand[0], rightHand[9]), 0.025);
+
+    // 1. Pinky curvature (17 -> 18 -> 20): Franco-Belgian pinky rests curved on stick (< 164 deg)
+    const pinkyAngle = jointAngle2D(rightHand[17], rightHand[18], rightHand[20]);
+    // 2. Thumb bend (1 -> 2 -> 4) & thumb-to-middle-PIP gap
+    const thumbAngle = jointAngle2D(rightHand[1], rightHand[2], rightHand[4]);
+    const thumbMidGap = dist2D(rightHand[4], rightHand[10]) / handSize;
+    // 3. Natural finger spread (index tip 8 to pinky tip 20)
+    const fingerSpread = dist2D(rightHand[8], rightHand[20]) / handSize;
+
+    const pinkyWarn = 164 - (1 - mult) * 6;
+    const pinkyAlert = 173 - (1 - mult) * 4;
+    const thumbAlert = 174 - (1 - mult) * 4;
+    const spreadWarn = 0.36 / mult;
+
+    let status: PostureStatus = 'good';
+    let hint = '握弓手指自然彎曲、小指與拇指放鬆良好';
+    let penalty = 0;
+
+    if (pinkyAngle >= pinkyAlert) {
+      status = 'alert';
+      hint = '右手小指伸直鎖死！請讓小指自然彎曲立在弓桿頂端平衡';
+      penalty = Math.max(penalty, 46 + (pinkyAngle - pinkyAlert) * 2.5);
+    } else if (pinkyAngle >= pinkyWarn) {
+      status = 'warning';
+      hint = '右手小指略顯僵直，輕輕拱起指尖支撐弓重';
+      penalty = Math.max(penalty, 20 + (pinkyAngle - pinkyWarn) * 2.4);
+    }
+
+    if (thumbAngle >= thumbAlert || thumbMidGap < 0.14 / mult) {
+      status = 'alert';
+      hint = '右手大拇指過於僵直緊捏！請保持微彎頂住馬尾庫凹槽';
+      penalty = Math.max(penalty, 44);
+    }
+
+    if (fingerSpread < spreadWarn) {
+      if (status === 'good') status = 'warning';
+      if (penalty < 24) {
+        hint = '握弓五指過度併攏如握拳！請適度拉開食指與小指間距';
+      }
+      penalty = Math.max(penalty, 24);
+    }
+
+    const score = Math.round(clamp(100 - penalty, 15, 100));
+    return {
+      key: 'bowHold',
+      label: '握弓手法',
+      status,
+      score,
+      valueText: `小指 ${Math.round(pinkyAngle)}°`,
+      hint,
+      rawValue: pinkyAngle,
+    };
+  }
+
+  // Fallback when right hand fingers are temporarily too far/blurred: check right wrist flexion
+  const rElbow = pose[POSE_IDX.RIGHT_ELBOW];
+  const rWrist = pose[POSE_IDX.RIGHT_WRIST];
+  const rIndex = pose[POSE_IDX.RIGHT_INDEX];
+
+  if (!rElbow || !rWrist || !rIndex) {
+    return {
+      key: 'bowHold',
+      label: '握弓手法',
+      status: 'good',
+      score: 90,
+      valueText: '遠距追蹤',
+      hint: '等待偵測右手握弓手型',
+      rawValue: 165,
+    };
+  }
+
+  const wristAngle = jointAngle2D(rElbow, rWrist, rIndex);
+  const warnAngle = 140 / mult;
+  const alertAngle = 128 / mult;
+
+  let status: PostureStatus = 'good';
+  let hint = '右手腕柔軟平順（持續追蹤握弓）';
+  let penalty = 0;
+
+  if (wristAngle < alertAngle) {
+    status = 'alert';
+    hint = '右手腕過度拱起緊繃！請放平手腕柔軟傳導手臂重量';
+    penalty = 45 + (alertAngle - wristAngle) * 1.2;
+  } else if (wristAngle < warnAngle) {
+    status = 'warning';
+    hint = '右手腕略微折角，留意運弓時保持手腕彈性';
+    penalty = 20 + (warnAngle - wristAngle) * 1.5;
+  }
+
+  const score = Math.round(clamp(100 - penalty, 18, 100));
+  return {
+    key: 'bowHold',
+    label: '握弓手法',
+    status,
+    score,
+    valueText: `右腕 ${Math.round(wristAngle)}°`,
+    hint,
+    rawValue: wristAngle,
   };
 }
 
@@ -198,7 +404,6 @@ export function evaluateRightElbow(
 
   const vx = rElbow.x - rShoulder.x;
   const vy = rElbow.y - rShoulder.y;
-  // Angle from downward vertical (0, 1): 0 deg = hanging straight down, 90 deg = horizontal
   const abductionDeg = angleBetweenVectors2D(vx, vy, 0, 1);
 
   const target = STRING_ELBOW_TARGETS[activeString];
@@ -229,7 +434,9 @@ export function evaluateRightElbow(
     }
   }
 
-  const score = Math.round(clamp(100 - (errorDeg / Math.max(alertMargin * 1.5, 1)) * 80, 15, 100));
+  const score = Math.round(
+    clamp(100 - (errorDeg / Math.max(alertMargin * 1.5, 1)) * 80, 15, 100)
+  );
 
   return {
     key: 'rightElbow',
@@ -258,7 +465,6 @@ export function evaluateBowStraightness(
   const lWrist = pose[POSE_IDX.LEFT_WRIST];
   const sw = Math.max(dist2D(lShoulder, rShoulder), 0.08);
 
-  // Compute recent wrist speed (shoulder widths per second)
   let wristSpeed = 0;
   if (trail.length >= 2) {
     const recent = trail.slice(-5);
@@ -290,7 +496,6 @@ export function evaluateBowStraightness(
     };
   }
 
-  // Span of recent trail
   let minX = Infinity;
   let maxX = -Infinity;
   let minY = Infinity;
@@ -330,7 +535,6 @@ export function evaluateBowStraightness(
     };
   }
 
-  // 2D PCA / Total Least Squares for trajectory linearity
   let sxx = 0;
   let syy = 0;
   let sxy = 0;
@@ -350,10 +554,8 @@ export function evaluateBowStraightness(
   const lambdaMax = (trace + detTerm) / 2;
   const lambdaMin = Math.max(0, (trace - detTerm) / 2);
 
-  // Lateral RMS deviation relative to path span
   const lateralRatio = Math.sqrt(lambdaMin) / Math.max(Math.sqrt(lambdaMax), 1e-4);
 
-  // Principal bow direction eigenvector
   let dirX = 1;
   let dirY = 0;
   if (Math.abs(sxy) > 1e-7 || Math.abs(lambdaMax - sxx) > 1e-7) {
@@ -365,15 +567,12 @@ export function evaluateBowStraightness(
     }
   }
 
-  // Estimated violin neck axis: left shoulder (11) -> left wrist (15)
   const neckX = lWrist.x - lShoulder.x;
   const neckY = lWrist.y - lShoulder.y;
   let angleToNeck = angleBetweenVectors2D(dirX, dirY, neckX, neckY);
   if (angleToNeck > 90) angleToNeck = 180 - angleToNeck;
-  // Ideal perpendicular angle is 90 deg; deviation from 90 deg:
   const angleDevDeg = Math.abs(90 - angleToNeck);
 
-  // Depth drift (pulling bow backwards toward body)
   const zSpread = (maxZ - minZ) / sw;
 
   const linearityPenalty = clamp((lateralRatio - 0.14 * mult) * 140, 0, 50);
@@ -415,7 +614,9 @@ export class BiomechanicsAnalyzer {
   private trail: WristTrailPoint[] = [];
   private smoothedScores: Record<string, number> = {
     shoulder: 95,
+    shoulderRest: 95,
     leftWrist: 95,
+    bowHold: 95,
     rightElbow: 95,
     bowStraightness: 95,
   };
@@ -426,7 +627,9 @@ export class BiomechanicsAnalyzer {
     this.trail = [];
     this.smoothedScores = {
       shoulder: 95,
+      shoulderRest: 95,
       leftWrist: 95,
+      bowHold: 95,
       rightElbow: 95,
       bowStraightness: 95,
     };
@@ -444,6 +647,7 @@ export class BiomechanicsAnalyzer {
       calibration: CalibrationProfile | null;
       sensitivity: SensitivityLevel;
       leftHand?: NormalizedLandmark[];
+      rightHand?: NormalizedLandmark[];
       worldPose?: NormalizedLandmark[];
     }
   ): FrameMetrics {
@@ -466,6 +670,7 @@ export class BiomechanicsAnalyzer {
     }
 
     const shoulder = evaluateShoulders(pose, options.calibration, options.sensitivity);
+    const shoulderRest = evaluateShoulderRest(pose, options.calibration, options.sensitivity);
     const leftWrist = evaluateLeftWrist(pose, options.leftHand, options.sensitivity);
     const rightElbow = evaluateRightElbow(pose, options.activeString, options.sensitivity);
     const bowRes = evaluateBowStraightness(
@@ -473,6 +678,12 @@ export class BiomechanicsAnalyzer {
       this.trail,
       options.sensitivity,
       this.smoothedScores.bowStraightness
+    );
+    const bowHold = evaluateBowHold(
+      pose,
+      options.rightHand,
+      bowRes.isBowing,
+      options.sensitivity
     );
 
     const smooth = (key: string, rawScore: number): number => {
@@ -482,22 +693,28 @@ export class BiomechanicsAnalyzer {
     };
 
     shoulder.score = smooth('shoulder', shoulder.score);
+    shoulderRest.score = smooth('shoulderRest', shoulderRest.score);
     leftWrist.score = smooth('leftWrist', leftWrist.score);
+    bowHold.score = smooth('bowHold', bowHold.score);
     rightElbow.score = smooth('rightElbow', rightElbow.score);
     bowRes.evaluation.score = smooth('bowStraightness', bowRes.evaluation.score);
 
     const overallScore = Math.round(
-      shoulder.score * 0.28 +
-        leftWrist.score * 0.24 +
-        rightElbow.score * 0.22 +
-        bowRes.evaluation.score * 0.26
+      shoulder.score * 0.19 +
+        shoulderRest.score * 0.16 +
+        leftWrist.score * 0.16 +
+        bowHold.score * 0.16 +
+        rightElbow.score * 0.15 +
+        bowRes.evaluation.score * 0.18
     );
 
     return {
       timestamp: options.timestamp,
       activeString: options.activeString,
       shoulder,
+      shoulderRest,
       leftWrist,
+      bowHold,
       rightElbow,
       bowStraightness: bowRes.evaluation,
       overallScore,

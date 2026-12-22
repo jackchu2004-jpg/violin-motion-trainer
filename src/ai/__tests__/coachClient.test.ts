@@ -14,7 +14,9 @@ const mockSummary: SessionSummary = {
   frameCount: 300,
   metrics: {
     shoulder: { avgScore: 68, warningRatio: 0.2, alertRatio: 0.25, worstValueText: '抬升 +26%' },
+    shoulderRest: { avgScore: 88, warningRatio: 0.05, alertRatio: 0, worstValueText: '頭傾 10°' },
     leftWrist: { avgScore: 92, warningRatio: 0, alertRatio: 0, worstValueText: '172°' },
+    bowHold: { avgScore: 86, warningRatio: 0.05, alertRatio: 0, worstValueText: '小指 145°' },
     rightElbow: { avgScore: 84, warningRatio: 0.1, alertRatio: 0, worstValueText: '48° (A弦)' },
     bowStraightness: { avgScore: 62, warningRatio: 0.3, alertRatio: 0.2, worstValueText: '偏移 32°' },
   },

@@ -17,6 +17,7 @@ import type {
   DrillDefinition,
   FrameMetrics,
   IssueKeyframe,
+  MusicalAccuracySummary,
   NormalizedLandmark,
   PitchResult,
   RecordedSession,
@@ -35,6 +36,10 @@ import { speakFeedback } from '../ai/ttsService';
 import { getDrillStepAt } from '../drills/drillDefinitions';
 import { CoachFeedbackPanel } from './CoachFeedbackPanel';
 import { DrillsPanel } from './DrillsPanel';
+import {
+  ScorePracticePanel,
+  type ActiveScoreState,
+} from './ScorePracticePanel';
 
 interface PracticeStudioProps {
   settings: AppSettings;
@@ -68,12 +73,12 @@ export function PracticeStudio({
   const recorderRef = useRef<PracticeRecorder>(new PracticeRecorder());
   const rafRef = useRef<number | null>(null);
 
-  // Rolling non-recorded segment buffer for quick auto-pause / manual analysis
   const segmentTimelineRef = useRef<
     Array<{
       timeOffsetMs: number;
       poseLandmarks: NormalizedLandmark[];
       leftHandLandmarks?: NormalizedLandmark[];
+      rightHandLandmarks?: NormalizedLandmark[];
       metrics: FrameMetrics;
     }>
   >([]);
@@ -109,7 +114,7 @@ export function PracticeStudio({
   const [isAnalyzing, setIsAnalyzing] = useState(false);
   const [lastSavedSession, setLastSavedSession] = useState<RecordedSession | null>(null);
 
-  // Keep refs synced for animation loop
+  // Synced refs for animation loop
   const settingsRef = useRef(settings);
   settingsRef.current = settings;
   const calibrationRef = useRef(calibration);
@@ -121,6 +126,13 @@ export function PracticeStudio({
   const lastDetectedStringRef = useRef<ViolinString>('A');
   const isAnalyzingRef = useRef(isAnalyzing);
   isAnalyzingRef.current = isAnalyzing;
+  const activeScoreRef = useRef<ActiveScoreState>({
+    isPlaying: false,
+    score: null,
+    currentNote: null,
+    currentBeat: 0,
+    countInBeatsLeft: 0,
+  });
 
   useEffect(() => {
     pauseDetectorRef.current.setPauseThresholdSec(settings.autoPauseSec);
@@ -204,42 +216,57 @@ export function PracticeStudio({
     [onSessionSaved]
   );
 
-  const handleStopRecordingAndAnalyze = useCallback(async () => {
-    if (!recorderRef.current.isRecording()) return;
-    const drillId = activeDrillRef.current?.id;
-    const result = await recorderRef.current.stop();
-    setIsRecording(false);
-    setActiveDrill(null);
-    await runAnalysis({
-      summary: result.summary,
-      timeline: result.timeline,
-      kfs: result.keyframes,
-      videoBlob: result.videoBlob,
-      videoMimeType: result.videoMimeType,
-      drillId,
-    });
-  }, [runAnalysis]);
+  const handleStopRecordingAndAnalyze = useCallback(
+    async (musicalSummary?: MusicalAccuracySummary) => {
+      if (!recorderRef.current.isRecording()) return;
+      const drillId = activeDrillRef.current?.id;
+      const result = await recorderRef.current.stop(performance.now(), musicalSummary);
+      setIsRecording(false);
+      setActiveDrill(null);
+      await runAnalysis({
+        summary: result.summary,
+        timeline: result.timeline,
+        kfs: result.keyframes,
+        videoBlob: result.videoBlob,
+        videoMimeType: result.videoMimeType,
+        drillId,
+      });
+    },
+    [runAnalysis]
+  );
 
-  const handleAnalyzeSegmentNow = useCallback(async () => {
-    if (recorderRef.current.isRecording()) {
-      await handleStopRecordingAndAnalyze();
-      return;
-    }
-    const timeline = [...segmentTimelineRef.current];
-    if (timeline.length === 0) return;
-    const durationMs = Math.max(2000, performance.now() - segmentStartRef.current);
-    const modeName = activeDrillRef.current?.title ?? '自由練習鏡像';
-    const summary = summarizeTimeline(timeline, modeName, durationMs);
-    segmentTimelineRef.current = [];
-    segmentStartRef.current = performance.now();
+  const handleAnalyzeSegmentNow = useCallback(
+    async (musicalSummary?: MusicalAccuracySummary) => {
+      if (recorderRef.current.isRecording()) {
+        await handleStopRecordingAndAnalyze(musicalSummary);
+        return;
+      }
+      const timeline = [...segmentTimelineRef.current];
+      if (timeline.length === 0 && !musicalSummary) return;
+      const durationMs = Math.max(2000, performance.now() - segmentStartRef.current);
+      const modeName = musicalSummary
+        ? `曲譜陪練 · ${musicalSummary.scoreTitle}`
+        : activeDrillRef.current?.title ?? '自由練習鏡像';
+      const summary = summarizeTimeline(timeline, modeName, durationMs, musicalSummary);
+      segmentTimelineRef.current = [];
+      segmentStartRef.current = performance.now();
 
-    await runAnalysis({
-      summary,
-      timeline,
-      kfs: [],
-      drillId: activeDrillRef.current?.id,
-    });
-  }, [handleStopRecordingAndAnalyze, runAnalysis]);
+      await runAnalysis({
+        summary,
+        timeline,
+        kfs: [],
+        drillId: activeDrillRef.current?.id,
+      });
+    },
+    [handleStopRecordingAndAnalyze, runAnalysis]
+  );
+
+  const handleScoreRunCompleted = useCallback(
+    (musicalSummary: MusicalAccuracySummary) => {
+      void handleAnalyzeSegmentNow(musicalSummary);
+    },
+    [handleAnalyzeSegmentNow]
+  );
 
   const startCameraMode = async () => {
     setErrorMsg('');
@@ -353,7 +380,7 @@ export function PracticeStudio({
     if (mode === 'idle') return;
 
     let cancelled = false;
-    let demoStartMs = performance.now();
+    const demoStartMs = performance.now();
     let fpsFrames = 0;
     let fpsLastTick = performance.now();
     let currentFps = 30;
@@ -380,6 +407,7 @@ export function PracticeStudio({
       let poseLandmarks: NormalizedLandmark[] | null = null;
       let worldPoseLandmarks: NormalizedLandmark[] | null = null;
       let leftHandLandmarks: NormalizedLandmark[] | undefined;
+      let rightHandLandmarks: NormalizedLandmark[] | undefined;
       let pitch: PitchResult = {
         detectedString: null,
         frequency: null,
@@ -400,17 +428,21 @@ export function PracticeStudio({
         poseLandmarks = det?.poseLandmarks ?? null;
         worldPoseLandmarks = det?.worldPoseLandmarks ?? null;
         leftHandLandmarks = det?.leftHandLandmarks;
+        rightHandLandmarks = det?.rightHandLandmarks;
         pitch = pitchMonitorRef.current.sample();
       } else {
-        // Demo Simulation Mode
         if (canvas.width !== 960 || canvas.height !== 600) {
           canvas.width = 960;
           canvas.height = 600;
         }
-        const demo = generateDemoFrame(nowMs - demoStartMs);
+        const scoreTarget = activeScoreRef.current.isPlaying
+          ? activeScoreRef.current.currentNote
+          : null;
+        const demo = generateDemoFrame(nowMs - demoStartMs, scoreTarget);
         poseLandmarks = demo.poseLandmarks;
         worldPoseLandmarks = demo.worldPoseLandmarks;
         leftHandLandmarks = demo.leftHandLandmarks;
+        rightHandLandmarks = demo.rightHandLandmarks;
         pitch = demo.pitch;
         demoPhaseLabel = demo.phaseLabel;
         renderDemoBackdrop(ctx, canvas.width, canvas.height, demoPhaseLabel);
@@ -418,11 +450,19 @@ export function PracticeStudio({
 
       if (pitch.detectedString) {
         lastDetectedStringRef.current = pitch.detectedString;
+      } else if (pitch.inferredString) {
+        lastDetectedStringRef.current = pitch.inferredString;
       }
 
-      // Determine active violin string (Drill Step > Manual Lock > Auto Pitch)
+      // Priority: Drill Step > Manual Lock > Active Score Note String > Auto Pitch
       let activeString: ViolinString = lastDetectedStringRef.current;
-      if (stringSelectionRef.current !== 'AUTO') {
+      if (
+        stringSelectionRef.current === 'AUTO' &&
+        activeScoreRef.current.isPlaying &&
+        activeScoreRef.current.currentNote?.recommendedString
+      ) {
+        activeString = activeScoreRef.current.currentNote.recommendedString;
+      } else if (stringSelectionRef.current !== 'AUTO') {
         activeString = stringSelectionRef.current;
       }
 
@@ -453,6 +493,7 @@ export function PracticeStudio({
         calibration: calibrationRef.current,
         sensitivity: settingsRef.current.sensitivity,
         leftHand: leftHandLandmarks,
+        rightHand: rightHandLandmarks,
         worldPose: worldPoseLandmarks ?? undefined,
       });
 
@@ -460,15 +501,16 @@ export function PracticeStudio({
         calibration: calibrationRef.current,
         trail: analyzerRef.current.getTrail(),
         leftHandLandmarks,
+        rightHandLandmarks,
         clearCanvas: mode === 'camera',
       });
 
-      // Recording frame capture
       if (recorderRef.current.isRecording()) {
         const hitMax = recorderRef.current.recordFrame({
           nowMs,
           poseLandmarks,
           leftHandLandmarks,
+          rightHandLandmarks,
           metrics: frameMetrics,
           captureSource: mode === 'camera' ? videoRef.current : canvas,
           mirrorCapture: mode === 'camera',
@@ -482,6 +524,7 @@ export function PracticeStudio({
           timeOffsetMs: nowMs - segmentStartRef.current,
           poseLandmarks,
           leftHandLandmarks,
+          rightHandLandmarks,
           metrics: frameMetrics,
         });
         if (segmentTimelineRef.current.length > 600) {
@@ -489,8 +532,7 @@ export function PracticeStudio({
         }
       }
 
-      // Auto-pause detection (only when not inside a timed drill)
-      if (!drill && settingsRef.current.autoPauseSec > 0) {
+      if (!drill && !activeScoreRef.current.isPlaying && settingsRef.current.autoPauseSec > 0) {
         const pauseState = pauseDetectorRef.current.update(frameMetrics.isBowing, nowMs);
         if (pauseState.isCountingDown) {
           setPauseCountdownSec(Number((pauseState.remainingPauseMs / 1000).toFixed(1)));
@@ -504,13 +546,11 @@ export function PracticeStudio({
         setPauseCountdownSec(null);
       }
 
-      // Track drill average score
       if (drill) {
         drillScoreAccRef.current.sum += frameMetrics.overallScore;
         drillScoreAccRef.current.count += 1;
       }
 
-      // Throttle React HUD state updates to ~12 Hz for smooth 30 FPS canvas
       if (nowMs - lastUiCommit >= 80) {
         lastUiCommit = nowMs;
         setMetrics(frameMetrics);
@@ -539,236 +579,255 @@ export function PracticeStudio({
   }, [mode, latestPoseRef, handleStopRecordingAndAnalyze, handleAnalyzeSegmentNow]);
 
   const metricList = metrics
-    ? [metrics.shoulder, metrics.leftWrist, metrics.bowStraightness, metrics.rightElbow]
+    ? [
+        metrics.shoulder,
+        metrics.shoulderRest,
+        metrics.leftWrist,
+        metrics.bowHold,
+        metrics.bowStraightness,
+        metrics.rightElbow,
+      ]
     : [];
 
   return (
-    <div className="studio-grid">
-      {/* Left: Mirrored Video / Skeleton Stage */}
-      <div className="stage-column">
-        <div className="stage-card">
-          <video
-            ref={videoRef}
-            className="stage-video"
-            playsInline
-            muted
-            style={{ display: mode === 'camera' ? 'block' : 'none' }}
-          />
-          <canvas
-            ref={canvasRef}
-            className="stage-canvas"
-            style={{ display: mode !== 'idle' ? 'block' : 'none' }}
-          />
+    <div style={{ display: 'flex', flexDirection: 'column', gap: '18px' }}>
+      {/* Top: Interactive Sheet Music, Accompaniment & Tempo/Pitch Comparator */}
+      <ScorePracticePanel
+        latestPitch={detectedPitch}
+        isTrackingActive={mode !== 'idle'}
+        onActiveScoreChange={(st) => {
+          activeScoreRef.current = st;
+        }}
+        onScoreRunCompleted={handleScoreRunCompleted}
+      />
 
-          {mode === 'idle' && (
-            <div className="stage-empty">
-              <Activity size={46} color="#e5a93c" />
-              <h2>準備開始小提琴動作捕捉練習</h2>
-              <p>
-                將筆電或 iPad 放在譜架正面，系統會以 30 FPS 本地追蹤肩膀放鬆、左手腕平直、運弓直度與右手肘平面高度，並在停頓時請本機 Gemma 4 給予指導。
-              </p>
-              {statusMessage && (
-                <div className="hud-chip demo">{statusMessage}</div>
-              )}
-              {errorMsg && (
-                <div className="coach-fallback-note" style={{ maxWidth: 460 }}>
-                  {errorMsg}
-                </div>
-              )}
-              <div className="stage-cta-row">
-                <button className="btn btn-primary" onClick={startCameraMode}>
-                  <Camera size={17} />
-                  <span>啟動鏡頭與麥克風</span>
-                </button>
-                <button className="btn btn-secondary" onClick={startDemoMode}>
-                  <PlayCircle size={17} />
-                  <span>模擬展示模式（免鏡頭）</span>
-                </button>
-              </div>
-            </div>
-          )}
+      <div className="studio-grid">
+        {/* Left: Mirrored Video / Skeleton Stage */}
+        <div className="stage-column">
+          <div className="stage-card">
+            <video
+              ref={videoRef}
+              className="stage-video"
+              playsInline
+              muted
+              style={{ display: mode === 'camera' ? 'block' : 'none' }}
+            />
+            <canvas
+              ref={canvasRef}
+              className="stage-canvas"
+              style={{ display: mode !== 'idle' ? 'block' : 'none' }}
+            />
 
-          {mode !== 'idle' && (
-            <>
-              <div className="hud-top">
-                <div className="hud-badges">
-                  <span className="hud-chip">
-                    <span className="status-dot good" />
-                    {fps} FPS
-                  </span>
-                  {mode === 'demo' && (
-                    <span className="hud-chip demo">模擬骨架示範中</span>
-                  )}
-                  <span className="hud-chip">
-                    {micActive ? <Mic size={13} color="#4ade80" /> : <MicOff size={13} />}
-                    {micActive ? '空弦收音中' : '麥克風關閉'}
-                  </span>
-                  {isRecording && (
-                    <span className="hud-chip rec">
-                      <Circle size={10} fill="#ef4444" color="#ef4444" />
-                      REC {String(Math.floor(recordElapsedSec / 60)).padStart(2, '0')}:
-                      {String(recordElapsedSec % 60).padStart(2, '0')}
-                    </span>
-                  )}
-                </div>
-
-                {pauseCountdownSec !== null && (
-                  <div className="pause-banner">
-                    偵測到停頓 · {pauseCountdownSec}s 後自動請 AI 老師點評
+            {mode === 'idle' && (
+              <div className="stage-empty">
+                <Activity size={46} color="#e5a93c" />
+                <h2>準備開始小提琴動作捕捉練習</h2>
+                <p>
+                  將筆電或 iPad 放在譜架正面，系統會以 30 FPS 本地追蹤肩膀放鬆、肩托持琴、左手腕平直、法比派握弓手法、運弓直度與右手肘平面高度，並即時比對曲譜音準與節拍。
+                </p>
+                {statusMessage && <div className="hud-chip demo">{statusMessage}</div>}
+                {errorMsg && (
+                  <div className="coach-fallback-note" style={{ maxWidth: 460 }}>
+                    {errorMsg}
                   </div>
                 )}
-              </div>
-
-              <div className="hud-bottom">
-                <div className="string-selector-bar" title="選擇或自動偵測目前拉奏弦位">
-                  {STRING_OPTIONS.map((opt) => {
-                    const isSelected = stringSelection === opt;
-                    const isDetected =
-                      opt !== 'AUTO' && detectedPitch.detectedString === opt;
-                    return (
-                      <button
-                        key={opt}
-                        className={`string-pill ${isSelected ? 'active' : ''} ${
-                          !isSelected && isDetected ? 'detected' : ''
-                        }`}
-                        onClick={() => setStringSelection(opt)}
-                      >
-                        {opt === 'AUTO' ? '自動弦' : `${opt} 弦`}
-                      </button>
-                    );
-                  })}
-                </div>
-
-                <div className="pitch-readout">
-                  {detectedPitch.detectedString && detectedPitch.frequency
-                    ? `${detectedPitch.detectedString} 弦 · ${detectedPitch.frequency.toFixed(1)} Hz (${
-                        (detectedPitch.centsOff ?? 0) >= 0 ? '+' : ''
-                      }${detectedPitch.centsOff ?? 0}¢)`
-                    : `目前基準：${metrics?.activeString ?? 'A'} 弦平面`}
+                <div className="stage-cta-row">
+                  <button className="btn btn-primary" onClick={startCameraMode}>
+                    <Camera size={17} />
+                    <span>啟動鏡頭與麥克風</span>
+                  </button>
+                  <button className="btn btn-secondary" onClick={startDemoMode}>
+                    <PlayCircle size={17} />
+                    <span>模擬展示模式（免鏡頭）</span>
+                  </button>
                 </div>
               </div>
-            </>
-          )}
-        </div>
-
-        {/* Controls Bar */}
-        <div className="controls-bar">
-          <div className="btn-group">
-            {mode !== 'idle' ? (
-              <>
-                {!isRecording ? (
-                  <button
-                    className="btn btn-primary"
-                    onClick={() => handleStartRecording()}
-                  >
-                    <Circle size={15} fill="#111318" />
-                    <span>開始錄影練習</span>
-                  </button>
-                ) : (
-                  <button
-                    className="btn btn-danger"
-                    onClick={handleStopRecordingAndAnalyze}
-                  >
-                    <Square size={15} />
-                    <span>停止錄影並交給 AI 點評</span>
-                  </button>
-                )}
-
-                <button
-                  className="btn btn-secondary"
-                  onClick={handleAnalyzeSegmentNow}
-                  disabled={isAnalyzing}
-                >
-                  <Sparkles size={15} color="#f4c96b" />
-                  <span>立即點評剛才段落</span>
-                </button>
-              </>
-            ) : (
-              <span style={{ color: 'var(--text-secondary)', fontSize: '0.86rem' }}>
-                請先啟動鏡頭或模擬展示模式開始動作追蹤
-              </span>
             )}
-          </div>
 
-          <div className="btn-group">
-            {lastSavedSession && (
-              <button
-                className="btn btn-secondary btn-sm"
-                onClick={() => onOpenReplay(lastSavedSession)}
-              >
-                <PlayCircle size={15} color="#f4c96b" />
-                <span>慢動作回放最新練習</span>
-              </button>
-            )}
             {mode !== 'idle' && (
-              <button className="btn btn-secondary btn-sm" onClick={stopAll}>
-                <CameraOff size={15} />
-                <span>停止追蹤</span>
-              </button>
+              <>
+                <div className="hud-top">
+                  <div className="hud-badges">
+                    <span className="hud-chip">
+                      <span className="status-dot good" />
+                      {fps} FPS
+                    </span>
+                    {mode === 'demo' && (
+                      <span className="hud-chip demo">模擬骨架示範中</span>
+                    )}
+                    <span className="hud-chip">
+                      {micActive ? <Mic size={13} color="#4ade80" /> : <MicOff size={13} />}
+                      {micActive ? '全音域收音中' : '麥克風關閉'}
+                    </span>
+                    {isRecording && (
+                      <span className="hud-chip rec">
+                        <Circle size={10} fill="#ef4444" color="#ef4444" />
+                        REC {String(Math.floor(recordElapsedSec / 60)).padStart(2, '0')}:
+                        {String(recordElapsedSec % 60).padStart(2, '0')}
+                      </span>
+                    )}
+                  </div>
+
+                  {pauseCountdownSec !== null && (
+                    <div className="pause-banner">
+                      偵測到停頓 · {pauseCountdownSec}s 後自動請 AI 老師點評
+                    </div>
+                  )}
+                </div>
+
+                <div className="hud-bottom">
+                  <div className="string-selector-bar" title="選擇或自動偵測目前拉奏弦位">
+                    {STRING_OPTIONS.map((opt) => {
+                      const isSelected = stringSelection === opt;
+                      const isDetected =
+                        opt !== 'AUTO' &&
+                        (detectedPitch.detectedString === opt ||
+                          detectedPitch.inferredString === opt);
+                      return (
+                        <button
+                          key={opt}
+                          className={`string-pill ${isSelected ? 'active' : ''} ${
+                            !isSelected && isDetected ? 'detected' : ''
+                          }`}
+                          onClick={() => setStringSelection(opt)}
+                        >
+                          {opt === 'AUTO' ? '自動弦' : `${opt} 弦`}
+                        </button>
+                      );
+                    })}
+                  </div>
+
+                  <div className="pitch-readout">
+                    {detectedPitch.noteName && detectedPitch.frequency
+                      ? `${detectedPitch.noteName} · ${detectedPitch.frequency.toFixed(1)} Hz (${
+                          (detectedPitch.chromaticCents ?? 0) >= 0 ? '+' : ''
+                        }${detectedPitch.chromaticCents ?? 0}¢)`
+                      : `目前基準：${metrics?.activeString ?? 'A'} 弦平面`}
+                  </div>
+                </div>
+              </>
             )}
           </div>
-        </div>
 
-        {/* AI Coach Feedback Panel */}
-        <CoachFeedbackPanel
-          feedback={feedback}
-          keyframes={keyframes}
-          isLoading={isAnalyzing}
-          onRequestNow={mode !== 'idle' ? handleAnalyzeSegmentNow : undefined}
-          canRequestNow={mode !== 'idle'}
-        />
-      </div>
+          {/* Controls Bar */}
+          <div className="controls-bar">
+            <div className="btn-group">
+              {mode !== 'idle' ? (
+                <>
+                  {!isRecording ? (
+                    <button
+                      className="btn btn-primary"
+                      onClick={() => handleStartRecording()}
+                    >
+                      <Circle size={15} fill="#111318" />
+                      <span>開始錄影練習</span>
+                    </button>
+                  ) : (
+                    <button
+                      className="btn btn-danger"
+                      onClick={() => handleStopRecordingAndAnalyze()}
+                    >
+                      <Square size={15} />
+                      <span>停止錄影並交給 AI 點評</span>
+                    </button>
+                  )}
 
-      {/* Right: 4 Large Traffic-Light Posture Cards + Beginner Drills */}
-      <div className="sidebar-column">
-        <div className="panel-card">
-          <div className="panel-header">
-            <div className="panel-title">
-              <span>即時四大姿勢儀表板</span>
+                  <button
+                    className="btn btn-secondary"
+                    onClick={() => handleAnalyzeSegmentNow()}
+                    disabled={isAnalyzing}
+                  >
+                    <Sparkles size={15} color="#f4c96b" />
+                    <span>立即點評剛才段落</span>
+                  </button>
+                </>
+              ) : (
+                <span style={{ color: 'var(--text-secondary)', fontSize: '0.86rem' }}>
+                  請先啟動鏡頭或模擬展示模式開始動作追蹤
+                </span>
+              )}
             </div>
-            <span className="overall-score-badge">
-              {metrics ? `${metrics.overallScore} 分` : '-- 分'}
-            </span>
+
+            <div className="btn-group">
+              {lastSavedSession && (
+                <button
+                  className="btn btn-secondary btn-sm"
+                  onClick={() => onOpenReplay(lastSavedSession)}
+                >
+                  <PlayCircle size={15} color="#f4c96b" />
+                  <span>慢動作回放最新練習</span>
+                </button>
+              )}
+              {mode !== 'idle' && (
+                <button className="btn btn-secondary btn-sm" onClick={stopAll}>
+                  <CameraOff size={15} />
+                  <span>停止追蹤</span>
+                </button>
+              )}
+            </div>
           </div>
 
-          {metrics ? (
-            <div className="metrics-grid">
-              {metricList.map((m) => (
-                <div key={m.key} className={`metric-card ${m.status}`}>
-                  <div className="metric-top">
-                    <span className="metric-label">{m.label}</span>
-                    <span className={`status-dot ${m.status}`} />
-                  </div>
-                  <div className="metric-score-row">
-                    <span className="metric-score">{m.score}</span>
-                    <span className="metric-value">{m.valueText}</span>
-                  </div>
-                  <div className="metric-bar-track">
-                    <div
-                      className="metric-bar-fill"
-                      style={{ width: `${m.score}%` }}
-                    />
-                  </div>
-                  <div className="metric-hint">{m.hint}</div>
-                </div>
-              ))}
-            </div>
-          ) : (
-            <div style={{ color: 'var(--text-secondary)', fontSize: '0.88rem', lineHeight: 1.6 }}>
-              啟動鏡頭或模擬展示模式後，這裡會即時以大字體紅綠燈顯示：
-              <strong>肩膀放鬆</strong>、<strong>左手腕平直</strong>、<strong>運弓直度</strong>與<strong>右手肘高度</strong>。
-            </div>
-          )}
+          <CoachFeedbackPanel
+            feedback={feedback}
+            keyframes={keyframes}
+            isLoading={isAnalyzing}
+            onRequestNow={mode !== 'idle' ? () => handleAnalyzeSegmentNow() : undefined}
+            canRequestNow={mode !== 'idle'}
+          />
         </div>
 
-        <DrillsPanel
-          activeDrill={activeDrill}
-          elapsedSec={drillElapsedSec}
-          currentAvgScore={drillAvgScore}
-          onStartDrill={(drill) => handleStartRecording(drill)}
-          onStopDrill={handleStopRecordingAndAnalyze}
-          disabled={mode === 'idle'}
-        />
+        {/* Right: 6 Large Traffic-Light Posture Cards + Beginner Drills */}
+        <div className="sidebar-column">
+          <div className="panel-card">
+            <div className="panel-header">
+              <div className="panel-title">
+                <span>即時六大姿勢儀表板</span>
+              </div>
+              <span className="overall-score-badge">
+                {metrics ? `${metrics.overallScore} 分` : '-- 分'}
+              </span>
+            </div>
+
+            {metrics ? (
+              <div className="metrics-grid">
+                {metricList.map((m) => (
+                  <div key={m.key} className={`metric-card ${m.status}`}>
+                    <div className="metric-top">
+                      <span className="metric-label">{m.label}</span>
+                      <span className={`status-dot ${m.status}`} />
+                    </div>
+                    <div className="metric-score-row">
+                      <span className="metric-score">{m.score}</span>
+                      <span className="metric-value">{m.valueText}</span>
+                    </div>
+                    <div className="metric-bar-track">
+                      <div
+                        className="metric-bar-fill"
+                        style={{ width: `${m.score}%` }}
+                      />
+                    </div>
+                    <div className="metric-hint">{m.hint}</div>
+                  </div>
+                ))}
+              </div>
+            ) : (
+              <div style={{ color: 'var(--text-secondary)', fontSize: '0.88rem', lineHeight: 1.6 }}>
+                啟動鏡頭或模擬展示模式後，這裡會即時以大字體紅綠燈顯示：
+                <strong>肩膀放鬆</strong>、<strong>肩托與持琴</strong>、<strong>左手腕平直</strong>、
+                <strong>握弓手法</strong>、<strong>運弓直度</strong>與<strong>右手肘高度</strong>。
+              </div>
+            )}
+          </div>
+
+          <DrillsPanel
+            activeDrill={activeDrill}
+            elapsedSec={drillElapsedSec}
+            currentAvgScore={drillAvgScore}
+            onStartDrill={(drill) => handleStartRecording(drill)}
+            onStopDrill={() => handleStopRecordingAndAnalyze()}
+            disabled={mode === 'idle'}
+          />
+        </div>
       </div>
     </div>
   );

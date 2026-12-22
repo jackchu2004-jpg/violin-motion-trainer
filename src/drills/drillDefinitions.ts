@@ -13,6 +13,17 @@ export const BEGINNER_DRILLS: DrillDefinition[] = [
     defaultString: 'A',
   },
   {
+    id: 'shoulder-rest-bow-hold',
+    title: '肩托持琴與法比派握弓穩定挑戰',
+    subtitle: '肩托位置 × 握弓手法',
+    description:
+      '保持頭部自然直立不歪斜、琴頭水平托穩（確認肩托未滑脫），同時讓右手小指彎曲、大拇指放鬆握弓。',
+    durationSec: 50,
+    focusMetrics: ['shoulderRest', 'bowHold'],
+    targetScore: 80,
+    defaultString: 'A',
+  },
+  {
     id: 'relaxed-hold-check',
     title: '夾琴放鬆與左手腕定型',
     subtitle: '肩膀放鬆 × 左手腕平直',

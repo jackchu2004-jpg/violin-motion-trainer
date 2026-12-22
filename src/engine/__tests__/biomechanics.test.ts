@@ -1,9 +1,11 @@
 import { describe, expect, it } from 'vitest';
 import type { CalibrationProfile, NormalizedLandmark } from '../../types/violin';
 import {
+  evaluateBowHold,
   evaluateBowStraightness,
   evaluateLeftWrist,
   evaluateRightElbow,
+  evaluateShoulderRest,
   evaluateShoulders,
   type WristTrailPoint,
 } from '../biomechanics';
@@ -127,5 +129,54 @@ describe('biomechanics evaluators', () => {
     const crookedRes = evaluateBowStraightness(pose, crookedTrail, 'standard');
     expect(crookedRes.evaluation.status).toBe('alert');
     expect(crookedRes.evaluation.score).toBeLessThan(62);
+  });
+
+  it('evaluates shoulder rest placement via head tilt and violin scroll droop', () => {
+    const neutral = makeBasePose();
+    const ok = evaluateShoulderRest(neutral, baseCal, 'standard');
+    expect(ok.status).toBe('good');
+    expect(ok.score).toBeGreaterThanOrEqual(85);
+
+    // Excessive left head tilt (~32 deg) indicating shoulder rest too low
+    const tilted = makeBasePose();
+    tilted[POSE_IDX.LEFT_EAR] = { x: 0.6, y: 0.35, z: 0, visibility: 0.99 };
+    tilted[POSE_IDX.RIGHT_EAR] = { x: 0.4, y: 0.22, z: 0, visibility: 0.99 };
+    const badTilt = evaluateShoulderRest(tilted, baseCal, 'standard');
+    expect(badTilt.status).toBe('alert');
+    expect(badTilt.hint).toContain('肩托');
+  });
+
+  it('evaluates Franco-Belgian bow hold curved pinky vs locked straight pinky', () => {
+    const pose = makeBasePose();
+
+    const makeRightHand = (straightPinky: boolean): NormalizedLandmark[] => {
+      const h: NormalizedLandmark[] = Array.from({ length: 21 }, () => ({
+        x: 0.44,
+        y: 0.56,
+        z: 0,
+      }));
+      h[0] = { x: 0.44, y: 0.56, z: 0 };
+      h[9] = { x: 0.48, y: 0.52, z: 0 };
+      // Relaxed curved thumb
+      h[1] = { x: 0.45, y: 0.57, z: 0 };
+      h[2] = { x: 0.47, y: 0.58, z: 0 };
+      h[4] = { x: 0.48, y: 0.555, z: 0 };
+      h[10] = { x: 0.495, y: 0.52, z: 0 };
+      // Spread index to pinky
+      h[8] = { x: 0.51, y: 0.56, z: 0 };
+      h[17] = { x: 0.44, y: 0.53, z: 0 };
+      h[18] = { x: 0.43, y: 0.51, z: 0 };
+      h[20] = straightPinky
+        ? { x: 0.42, y: 0.49, z: 0 } // 180 deg locked straight
+        : { x: 0.45, y: 0.5, z: 0 }; // nicely curved (~115 deg)
+      return h;
+    };
+
+    const goodHold = evaluateBowHold(pose, makeRightHand(false), true, 'standard');
+    expect(goodHold.status).toBe('good');
+
+    const badHold = evaluateBowHold(pose, makeRightHand(true), true, 'standard');
+    expect(badHold.status).toBe('alert');
+    expect(badHold.hint).toContain('小指');
   });
 });

@@ -17,6 +17,7 @@ export interface OverlayRenderOptions {
   calibration: CalibrationProfile | null;
   trail?: WristTrailPoint[];
   leftHandLandmarks?: NormalizedLandmark[];
+  rightHandLandmarks?: NormalizedLandmark[];
   showLabels?: boolean;
   clearCanvas?: boolean;
 }
@@ -38,7 +39,6 @@ export function renderViolinOverlay(
   }
   if (!pose || pose.length <= POSE_IDX.RIGHT_WRIST) return;
 
-  // Mirror X mathematically (1 - x) to align with CSS-mirrored <video>
   const px = (lm: NormalizedLandmark) => ({
     x: (1 - lm.x) * width,
     y: lm.y * height,
@@ -54,7 +54,9 @@ export function renderViolinOverlay(
   const rEar = px(pose[POSE_IDX.RIGHT_EAR]);
 
   const shoulderColor = STATUS_COLORS[metrics.shoulder.status];
+  const shoulderRestColor = STATUS_COLORS[metrics.shoulderRest?.status ?? 'good'];
   const leftWristColor = STATUS_COLORS[metrics.leftWrist.status];
+  const bowHoldColor = STATUS_COLORS[metrics.bowHold?.status ?? 'good'];
   const rightElbowColor = STATUS_COLORS[metrics.rightElbow.status];
   const bowColor = STATUS_COLORS[metrics.bowStraightness.status];
 
@@ -79,18 +81,33 @@ export function renderViolinOverlay(
   ctx.moveTo(Math.min(lShoulder.x, rShoulder.x) - linePad, baselineY);
   ctx.lineTo(Math.max(lShoulder.x, rShoulder.x) + linePad, baselineY);
   ctx.stroke();
+
+  // Head-tilt / shoulder-rest alignment axis between ears
+  ctx.setLineDash([4, 4]);
+  ctx.strokeStyle =
+    (metrics.shoulderRest?.status ?? 'good') === 'good'
+      ? 'rgba(148, 163, 184, 0.38)'
+      : shoulderRestColor;
+  ctx.lineWidth = 2.2;
+  ctx.beginPath();
+  ctx.moveTo(lEar.x, lEar.y);
+  ctx.lineTo(rEar.x, rEar.y);
+  ctx.stroke();
   ctx.restore();
 
   // 2. Estimated violin neck axis (left shoulder -> left wrist)
   ctx.save();
-  ctx.strokeStyle = 'rgba(244, 201, 107, 0.72)';
+  ctx.strokeStyle =
+    (metrics.shoulderRest?.status ?? 'good') === 'alert'
+      ? shoulderRestColor
+      : 'rgba(244, 201, 107, 0.75)';
   ctx.lineWidth = 5;
   ctx.beginPath();
   ctx.moveTo(lShoulder.x, lShoulder.y);
   ctx.lineTo(lWrist.x, lWrist.y);
   ctx.stroke();
 
-  // Ideal straight-bow perpendicular guide line passing near right wrist
+  // Ideal straight-bow perpendicular guide line
   const neckDx = lWrist.x - lShoulder.x;
   const neckDy = lWrist.y - lShoulder.y;
   const neckLen = Math.hypot(neckDx, neckDy) || 1;
@@ -138,18 +155,12 @@ export function renderViolinOverlay(
     ctx.stroke();
   };
 
-  // Ear to shoulder subtle tension lines
   drawBone(lEar, lShoulder, hexToRgba(shoulderColor, 0.5), 2);
   drawBone(rEar, rShoulder, hexToRgba(shoulderColor, 0.5), 2);
-
-  // Clavicle / shoulder line
   drawBone(lShoulder, rShoulder, shoulderColor, 4.5);
-
-  // Left arm (violin hold)
   drawBone(lShoulder, lElbow, '#94a3b8', 3.5);
   drawBone(lElbow, lWrist, leftWristColor, 4.5);
 
-  // Left hand extension if available
   const handPoint =
     options.leftHandLandmarks && options.leftHandLandmarks.length > 9
       ? px(options.leftHandLandmarks[9])
@@ -160,11 +171,25 @@ export function renderViolinOverlay(
     drawBone(lWrist, handPoint, leftWristColor, 4);
   }
 
-  // Right arm (bowing arm)
   drawBone(rShoulder, rElbow, rightElbowColor, 4.5);
   drawBone(rElbow, rWrist, bowColor, 4.5);
 
-  // 5. Glowing joint nodes
+  // 5. Right-hand bow-hold finger skeleton (thumb, index, pinky)
+  const rHand = options.rightHandLandmarks;
+  if (rHand && rHand.length >= 21) {
+    const fingerChains = [
+      [0, 1, 2, 3, 4],     // Thumb
+      [0, 5, 6, 7, 8],     // Index
+      [0, 17, 18, 19, 20], // Pinky
+    ];
+    for (const chain of fingerChains) {
+      for (let i = 1; i < chain.length; i++) {
+        drawBone(px(rHand[chain[i - 1]]), px(rHand[chain[i]]), bowHoldColor, 2.6);
+      }
+    }
+  }
+
+  // 6. Glowing joint nodes
   const drawNode = (pt: { x: number; y: number }, color: string, r = 6) => {
     ctx.fillStyle = color;
     ctx.beginPath();
@@ -180,9 +205,9 @@ export function renderViolinOverlay(
   drawNode(lElbow, '#cbd5e1', 5.5);
   drawNode(lWrist, leftWristColor, 7);
   drawNode(rElbow, rightElbowColor, 7);
-  drawNode(rWrist, bowColor, 8);
+  drawNode(rWrist, bowHoldColor, 8);
 
-  // 6. Readable non-mirrored callout pills next to key joints
+  // 7. Readable non-mirrored callout pills
   if (options.showLabels !== false) {
     drawBadge(
       ctx,
@@ -198,6 +223,24 @@ export function renderViolinOverlay(
       `右肘 ${Math.round(metrics.rightElbow.rawValue)}°`,
       rightElbowColor
     );
+    if (metrics.bowHold && metrics.bowHold.status !== 'good') {
+      drawBadge(
+        ctx,
+        rWrist.x - 104,
+        rWrist.y - 24,
+        `握弓 ${metrics.bowHold.valueText}`,
+        bowHoldColor
+      );
+    }
+    if (metrics.shoulderRest && metrics.shoulderRest.status !== 'good') {
+      drawBadge(
+        ctx,
+        (lEar.x + rEar.x) / 2 - 52,
+        Math.min(lEar.y, rEar.y) - 24,
+        `肩托 ${metrics.shoulderRest.valueText}`,
+        shoulderRestColor
+      );
+    }
   }
 
   ctx.restore();

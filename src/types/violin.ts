@@ -9,7 +9,13 @@ export type ViolinString = 'G' | 'D' | 'A' | 'E';
 export type StringSelection = ViolinString | 'AUTO';
 export type PostureStatus = 'good' | 'warning' | 'alert';
 export type SensitivityLevel = 'relaxed' | 'standard' | 'strict';
-export type MetricKey = 'shoulder' | 'leftWrist' | 'rightElbow' | 'bowStraightness';
+export type MetricKey =
+  | 'shoulder'
+  | 'shoulderRest'
+  | 'leftWrist'
+  | 'bowHold'
+  | 'rightElbow'
+  | 'bowStraightness';
 export type LlmProvider = 'ollama' | 'lmstudio' | 'gemini' | 'offline';
 export type AppView = 'practice' | 'replay' | 'history';
 
@@ -37,6 +43,10 @@ export interface PitchResult {
   detectedString: ViolinString | null;
   frequency: number | null;
   centsOff: number | null;
+  midiNote?: number | null;
+  noteName?: string | null;
+  chromaticCents?: number | null;
+  inferredString?: ViolinString | null;
   clarity: number; // 0..1
   rms: number;
 }
@@ -45,7 +55,9 @@ export interface FrameMetrics {
   timestamp: number;
   activeString: ViolinString;
   shoulder: MetricEvaluation;
+  shoulderRest: MetricEvaluation;
   leftWrist: MetricEvaluation;
+  bowHold: MetricEvaluation;
   rightElbow: MetricEvaluation;
   bowStraightness: MetricEvaluation;
   overallScore: number;
@@ -76,6 +88,65 @@ export interface MetricSummaryStats {
   worstValueText: string;
 }
 
+export interface ScoreNote {
+  id: string;
+  midi: number; // -1 if rest
+  isRest: boolean;
+  pitchName: string; // e.g. "A4", "F#5", "Rest"
+  frequency: number; // 0 if rest
+  recommendedString?: ViolinString;
+  fingerNumber?: 0 | 1 | 2 | 3 | 4;
+  startBeat: number;
+  durationBeats: number;
+  measure: number;
+}
+
+export interface ParsedScore {
+  id: string;
+  title: string;
+  composer?: string;
+  bpm: number;
+  beatsPerMeasure: number;
+  beatUnit: number;
+  totalBeats: number;
+  notes: ScoreNote[];
+  sourceType: 'builtin' | 'musicxml' | 'midi';
+}
+
+export type IntonationGrade =
+  | 'in-tune'
+  | 'slightly-sharp'
+  | 'slightly-flat'
+  | 'out-of-tune'
+  | 'missed';
+
+export type RhythmGrade = 'on-beat' | 'rushed' | 'dragged' | 'missed';
+
+export interface NoteComparisonResult {
+  noteId: string;
+  measure: number;
+  expectedPitch: string;
+  playedPitch: string | null;
+  centsError: number | null;
+  onsetOffsetMs: number | null;
+  intonationGrade: IntonationGrade;
+  rhythmGrade: RhythmGrade;
+}
+
+export interface MusicalAccuracySummary {
+  scoreTitle: string;
+  originalBpm: number;
+  practicedBpm: number;
+  intonationScore: number;
+  rhythmScore: number;
+  evaluatedNotes: number;
+  inTuneRatio: number;
+  onBeatRatio: number;
+  pitchTendency: string;
+  rhythmTendency: string;
+  problemMeasures: string[];
+}
+
 export interface SessionSummary {
   durationSec: number;
   modeName: string;
@@ -83,6 +154,7 @@ export interface SessionSummary {
   overallScore: number;
   frameCount: number;
   metrics: Record<MetricKey, MetricSummaryStats>;
+  musicalSummary?: MusicalAccuracySummary;
 }
 
 export interface CoachFeedback {
