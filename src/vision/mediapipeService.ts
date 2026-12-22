@@ -13,12 +13,10 @@ export interface VisionDetectionResult {
   rightHandLandmarks?: NormalizedLandmark[];
 }
 
-const WASM_ROOT =
-  'https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.18/wasm';
-const POSE_MODEL_URL =
-  'https://storage.googleapis.com/mediapipe-models/pose_landmarker/pose_landmarker_lite/float16/1/pose_landmarker_lite.task';
-const HAND_MODEL_URL =
-  'https://storage.googleapis.com/mediapipe-models/hand_landmarker/hand_landmarker/float16/1/hand_landmarker.task';
+const BASE = import.meta.env.BASE_URL || '/';
+const WASM_ROOT = `${BASE}mediapipe/wasm`;
+const POSE_MODEL_URL = `${BASE}mediapipe/models/pose_landmarker_lite.task`;
+const HAND_MODEL_URL = `${BASE}mediapipe/models/hand_landmarker.task`;
 
 export class MediaPipeVisionService {
   private poseLandmarker: PoseLandmarker | null = null;

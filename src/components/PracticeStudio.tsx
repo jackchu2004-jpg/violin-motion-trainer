@@ -285,9 +285,26 @@ export function PracticeStudio({
       setMode('camera');
       onTrackingChange(true);
     } catch (err) {
-      const msg = err instanceof Error ? err.message : String(err);
+      let detail = '未知錯誤';
+      if (err instanceof DOMException) {
+        if (err.name === 'NotAllowedError') {
+          detail = '瀏覽器未允許攝影機或麥克風權限，請點擊網址列左側允許存取';
+        } else if (err.name === 'NotFoundError') {
+          detail = '找不到可用的攝影機裝置';
+        } else if (err.name === 'NotReadableError') {
+          detail = '攝影機正被其他應用程式佔用中';
+        } else {
+          detail = `${err.name}: ${err.message}`;
+        }
+      } else if (err instanceof Error) {
+        detail = err.message;
+      } else if (typeof Event !== 'undefined' && err instanceof Event) {
+        detail = 'MediaPipe 視覺模型或 WASM 載入失敗（請確認本機模型檔案完整）';
+      } else {
+        detail = String(err);
+      }
       setErrorMsg(
-        `無法啟動鏡頭（${msg}）。請確認瀏覽器已允許攝影機權限，或先點選「模擬展示模式」體驗完整功能。`
+        `無法啟動鏡頭追蹤（${detail}）。你也可以先點選「模擬展示模式」體驗完整功能。`
       );
       setStatusMessage('');
       stopAll();
