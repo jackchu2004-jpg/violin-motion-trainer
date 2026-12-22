@@ -10,6 +10,7 @@ import {
   Play,
   Sparkles,
   Square,
+  Trash2,
   Upload,
   Volume2,
   VolumeX,
@@ -61,6 +62,23 @@ interface ScorePracticePanelProps {
 const SPEED_PRESETS = [0.6, 0.75, 0.85, 1.0, 1.1];
 const BEAT_WIDTH = 56;
 const STAFF_LEFT_PAD = 64;
+const CUSTOM_SCORES_STORAGE_KEY = 'violin_custom_scores_v1';
+
+function loadInitialScores(): ParsedScore[] {
+  try {
+    if (typeof localStorage === 'undefined') return BUILT_IN_SCORES;
+    const raw = localStorage.getItem(CUSTOM_SCORES_STORAGE_KEY);
+    if (!raw) return BUILT_IN_SCORES;
+    const custom = JSON.parse(raw) as ParsedScore[];
+    if (!Array.isArray(custom)) return BUILT_IN_SCORES;
+    const validCustom = custom.filter(
+      (s) => s && s.id && s.sourceType !== 'builtin' && Array.isArray(s.notes)
+    );
+    return [...validCustom, ...BUILT_IN_SCORES];
+  } catch {
+    return BUILT_IN_SCORES;
+  }
+}
 
 function getNoteColor(result?: NoteComparisonResult, isActive = false): string {
   if (isActive) return '#f4c96b';
@@ -80,8 +98,10 @@ export function ScorePracticePanel({
   onActiveScoreChange,
   onScoreRunCompleted,
 }: ScorePracticePanelProps) {
-  const [scores, setScores] = useState<ParsedScore[]>(BUILT_IN_SCORES);
-  const [selectedScoreId, setSelectedScoreId] = useState<string>(BUILT_IN_SCORES[0].id);
+  const [scores, setScores] = useState<ParsedScore[]>(() => loadInitialScores());
+  const [selectedScoreId, setSelectedScoreId] = useState<string>(
+    () => loadInitialScores()[0]?.id ?? BUILT_IN_SCORES[0].id
+  );
 
   // Reference image / PDF stand (decoupled from playable score so both work simultaneously!)
   const [visualDoc, setVisualDoc] = useState<{
@@ -91,6 +111,7 @@ export function ScorePracticePanel({
     showPreview: boolean;
     base64?: string;
     dataUrl?: string;
+    omrScoreId?: string;
   } | null>(null);
 
   const [isRecognizingImage, setIsRecognizingImage] = useState(false);
@@ -127,6 +148,16 @@ export function ScorePracticePanel({
   const selectedScore =
     scores.find((s) => s.id === selectedScoreId) ?? scores[0] ?? null;
   const effectiveBpm = Math.round((selectedScore?.bpm ?? 84) * speedMultiplier);
+
+  useEffect(() => {
+    try {
+      if (typeof localStorage === 'undefined') return;
+      const custom = scores.filter((s) => s.sourceType !== 'builtin');
+      localStorage.setItem(CUSTOM_SCORES_STORAGE_KEY, JSON.stringify(custom));
+    } catch {
+      // Ignore storage quota errors
+    }
+  }, [scores]);
 
   useEffect(() => {
     const player = playerRef.current;
@@ -278,7 +309,12 @@ export function ScorePracticePanel({
     return () => cancelAnimationFrame(rafId);
   }, [isPlaying, effectiveBpm, metronomeOn, guideToneOn, speedMultiplier, selectedScore]);
 
-  const runImageOmr = async (base64: string, dataUrl: string, filename: string) => {
+  const runImageOmr = async (
+    base64: string,
+    dataUrl: string,
+    filename: string,
+    replaceScoreId?: string
+  ) => {
     setIsRecognizingImage(true);
     setImportError('');
     setOmrNotice(
@@ -286,7 +322,13 @@ export function ScorePracticePanel({
     );
     try {
       const recognized = await recognizeScoreFromImage(base64, dataUrl, filename, settings);
-      setScores((prev) => [recognized, ...prev]);
+      setScores((prev) => {
+        if (replaceScoreId && prev.some((s) => s.id === replaceScoreId)) {
+          return prev.map((s) => (s.id === replaceScoreId ? recognized : s));
+        }
+        return [recognized, ...prev];
+      });
+      setVisualDoc((prev) => (prev ? { ...prev, omrScoreId: recognized.id } : null));
       setSelectedScoreId(recognized.id);
       setGuideToneOn(true);
       setLastSummary(null);
@@ -303,6 +345,38 @@ export function ScorePracticePanel({
     } finally {
       setIsRecognizingImage(false);
     }
+  };
+
+  const customScoreCount = scores.filter((s) => s.sourceType !== 'builtin').length;
+
+  const handleDeleteSelectedScore = () => {
+    if (!selectedScore || selectedScore.sourceType === 'builtin') return;
+    stopPlayback(false);
+    const idToDelete = selectedScore.id;
+    setScores((prev) => {
+      const next = prev.filter((s) => s.id !== idToDelete);
+      const fallback = next[0] ?? BUILT_IN_SCORES[0];
+      setSelectedScoreId(fallback.id);
+      return next;
+    });
+    if (visualDoc?.omrScoreId === idToDelete) {
+      setVisualDoc(null);
+    }
+    setEditorOpen(false);
+    setOmrNotice('');
+    setLastSummary(null);
+    setLiveFeedback(null);
+  };
+
+  const handleClearAllImportedScores = () => {
+    stopPlayback(false);
+    setScores(BUILT_IN_SCORES);
+    setSelectedScoreId(BUILT_IN_SCORES[0].id);
+    setVisualDoc(null);
+    setEditorOpen(false);
+    setOmrNotice('已清除全部匯入的樂譜。');
+    setLastSummary(null);
+    setLiveFeedback(null);
   };
 
   const handleScoreFileUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -519,6 +593,29 @@ export function ScorePracticePanel({
             ))}
           </select>
 
+          {selectedScore && selectedScore.sourceType !== 'builtin' && (
+            <button
+              className="btn btn-danger btn-sm"
+              disabled={isPlaying}
+              onClick={handleDeleteSelectedScore}
+              title="刪除此匯入曲譜"
+            >
+              <Trash2 size={13} />
+              <span>刪除此譜</span>
+            </button>
+          )}
+
+          {customScoreCount >= 2 && (
+            <button
+              className="btn btn-secondary btn-sm"
+              disabled={isPlaying}
+              onClick={handleClearAllImportedScores}
+              title="一次清除所有匯入的樂譜"
+            >
+              <span>清除全部匯入 ({customScoreCount})</span>
+            </button>
+          )}
+
           <div className="speed-pills" title="練習速度（伴奏自動維持原調不變音高）">
             {SPEED_PRESETS.map((sp) => (
               <button
@@ -575,7 +672,12 @@ export function ScorePracticePanel({
                   className="btn btn-secondary btn-sm"
                   disabled={isRecognizingImage || isPlaying}
                   onClick={() =>
-                    void runImageOmr(visualDoc.base64!, visualDoc.dataUrl!, visualDoc.name)
+                    void runImageOmr(
+                      visualDoc.base64!,
+                      visualDoc.dataUrl!,
+                      visualDoc.name,
+                      visualDoc.omrScoreId
+                    )
                   }
                 >
                   {isRecognizingImage ? <Loader2 size={13} /> : <Sparkles size={13} />}
