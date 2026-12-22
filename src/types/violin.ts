@@ -110,7 +110,7 @@ export interface ParsedScore {
   beatUnit: number;
   totalBeats: number;
   notes: ScoreNote[];
-  sourceType: 'builtin' | 'musicxml' | 'midi';
+  sourceType: 'builtin' | 'musicxml' | 'midi' | 'image-omr' | 'custom';
 }
 
 export type IntonationGrade =

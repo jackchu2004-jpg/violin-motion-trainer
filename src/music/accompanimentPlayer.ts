@@ -2,13 +2,14 @@
  * Manages:
  * 1. Uploaded accompaniment audio (.mp3/.wav/.m4a) with pitch-preserving speed control
  * 2. Web Audio precision metronome click (accented downbeat + subdivisions)
- * 3. Optional gentle reference guide tone for score notes
+ * 3. Warm, clearly audible violin-like reference guide tone for score notes
  */
 export class AccompanimentPlayer {
   private audioCtx: AudioContext | null = null;
   private audioEl: HTMLAudioElement | null = null;
   private audioUrl: string | null = null;
   private volume = 0.7;
+  private activeOscillators = new Set<OscillatorNode>();
 
   private ensureAudioContext(): AudioContext | null {
     if (typeof window === 'undefined') return null;
@@ -75,7 +76,19 @@ export class AccompanimentPlayer {
     this.audioEl.preservesPitch = true;
   }
 
+  stopAllTones(): void {
+    this.activeOscillators.forEach((osc) => {
+      try {
+        osc.stop();
+      } catch {
+        // Already stopped
+      }
+    });
+    this.activeOscillators.clear();
+  }
+
   stopAccompaniment(): void {
+    this.stopAllTones();
     if (!this.audioEl) return;
     this.audioEl.pause();
     this.audioEl.currentTime = 0;
@@ -92,7 +105,7 @@ export class AccompanimentPlayer {
     osc.frequency.setValueAtTime(isDownbeat ? 1180 : 820, now);
 
     gain.gain.setValueAtTime(0.001, now);
-    gain.gain.linearRampToValueAtTime(isDownbeat ? 0.22 : 0.12, now + 0.005);
+    gain.gain.linearRampToValueAtTime(isDownbeat ? 0.2 : 0.11, now + 0.005);
     gain.gain.exponentialRampToValueAtTime(0.001, now + 0.055);
 
     osc.connect(gain);
@@ -101,31 +114,56 @@ export class AccompanimentPlayer {
     osc.stop(now + 0.06);
   }
 
+  /**
+   * Plays a warm, clearly audible violin-like practice guide tone
+   * with slight staccato articulation gap so repeated notes stay distinct.
+   */
   playReferenceTone(freq: number, durationSec: number): void {
     if (freq <= 0) return;
     const ctx = this.ensureAudioContext();
     if (!ctx) return;
     const now = ctx.currentTime;
-    const dur = Math.max(0.15, Math.min(2.5, durationSec));
+    const gateDur = Math.max(0.11, Math.min(2.8, durationSec * 0.85));
 
-    const osc = ctx.createOscillator();
-    const gain = ctx.createGain();
-    osc.type = 'sine';
-    osc.frequency.setValueAtTime(freq, now);
+    const masterGain = ctx.createGain();
+    const osc1 = ctx.createOscillator();
+    const osc2 = ctx.createOscillator();
+    const harmonicGain = ctx.createGain();
 
-    gain.gain.setValueAtTime(0.001, now);
-    gain.gain.linearRampToValueAtTime(0.09, now + 0.03);
-    gain.gain.setValueAtTime(0.07, now + dur * 0.75);
-    gain.gain.exponentialRampToValueAtTime(0.001, now + dur);
+    osc1.type = 'triangle';
+    osc1.frequency.setValueAtTime(freq, now);
 
-    osc.connect(gain);
-    gain.connect(ctx.destination);
-    osc.start(now);
-    osc.stop(now + dur + 0.02);
+    osc2.type = 'sine';
+    osc2.frequency.setValueAtTime(freq * 2, now);
+    harmonicGain.gain.setValueAtTime(0.28, now);
+
+    const peak = 0.24 * Math.max(0.35, this.volume);
+    masterGain.gain.setValueAtTime(0.001, now);
+    masterGain.gain.linearRampToValueAtTime(peak, now + 0.022);
+    masterGain.gain.setValueAtTime(peak * 0.82, now + gateDur * 0.72);
+    masterGain.gain.exponentialRampToValueAtTime(0.001, now + gateDur);
+
+    osc1.connect(masterGain);
+    osc2.connect(harmonicGain);
+    harmonicGain.connect(masterGain);
+    masterGain.connect(ctx.destination);
+
+    this.activeOscillators.add(osc1);
+    this.activeOscillators.add(osc2);
+    osc1.onended = () => {
+      this.activeOscillators.delete(osc1);
+      this.activeOscillators.delete(osc2);
+    };
+
+    osc1.start(now);
+    osc2.start(now);
+    osc1.stop(now + gateDur + 0.02);
+    osc2.stop(now + gateDur + 0.02);
   }
 
   dispose(): void {
     this.unloadAudioFile();
+    this.stopAllTones();
     if (this.audioCtx) {
       this.audioCtx.close().catch(() => {});
       this.audioCtx = null;

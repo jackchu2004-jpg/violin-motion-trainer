@@ -88,9 +88,35 @@ const openStringSeq = [
   { midi: 76, beats: 1 }, { midi: 69, beats: 1 }, { midi: 62, beats: 1 }, { midi: 55, beats: 1 },
 ];
 
+// 4. Loin du Bal. (Ernest Gillet — Page 1 Violin Solo Theme, Bb Major 3/4 Tempo di Valzer)
+const loinDuBalSeq = [
+  // M1-M2 (pizz. pp): F4 quarter, rest, F4 quarter
+  { midi: 65, beats: 1 }, { midi: -1, beats: 1 }, { midi: 65, beats: 1 },
+  { midi: 65, beats: 1 }, { midi: -1, beats: 1 }, { midi: 65, beats: 1 },
+  // M3-M4 (arco cresc.): rest, A4 half | rest, C5 half
+  { midi: -1, beats: 1 }, { midi: 69, beats: 2 },
+  { midi: -1, beats: 1 }, { midi: 72, beats: 2 },
+  // M5-M8: Whispering waltz staccato eighth notes on F4
+  { midi: 65, beats: 0.5 }, { midi: 65, beats: 0.5 }, { midi: 65, beats: 0.5 }, { midi: 65, beats: 0.5 }, { midi: 65, beats: 0.5 }, { midi: 65, beats: 0.5 },
+  { midi: 65, beats: 0.5 }, { midi: 65, beats: 0.5 }, { midi: 65, beats: 0.5 }, { midi: 65, beats: 0.5 }, { midi: 65, beats: 0.5 }, { midi: 65, beats: 0.5 },
+  { midi: 65, beats: 0.5 }, { midi: 65, beats: 0.5 }, { midi: 65, beats: 0.5 }, { midi: 65, beats: 0.5 }, { midi: 65, beats: 0.5 }, { midi: 65, beats: 0.5 },
+  { midi: 65, beats: 0.5 }, { midi: 65, beats: 0.5 }, { midi: 65, beats: 0.5 }, { midi: 65, beats: 0.5 }, { midi: 65, beats: 0.5 }, { midi: 65, beats: 0.5 },
+  // M9-M12: Main theme phrase 1 (F4 x6 | F4 G4 A4 Bb4 C5 D5 | Eb5 Rest Eb5 | D5 dotted half)
+  { midi: 65, beats: 0.5 }, { midi: 65, beats: 0.5 }, { midi: 65, beats: 0.5 }, { midi: 65, beats: 0.5 }, { midi: 65, beats: 0.5 }, { midi: 65, beats: 0.5 },
+  { midi: 65, beats: 0.5 }, { midi: 67, beats: 0.5 }, { midi: 69, beats: 0.5 }, { midi: 70, beats: 0.5 }, { midi: 72, beats: 0.5 }, { midi: 74, beats: 0.5 },
+  { midi: 75, beats: 1 }, { midi: -1, beats: 1 }, { midi: 75, beats: 1 },
+  { midi: 74, beats: 3 },
+  // M13-M16: Main theme phrase 2 (F4 x6 | F4 G4 A4 Bb4 C5 D5 | Eb5 Rest Eb5 | C5 dotted half)
+  { midi: 65, beats: 0.5 }, { midi: 65, beats: 0.5 }, { midi: 65, beats: 0.5 }, { midi: 65, beats: 0.5 }, { midi: 65, beats: 0.5 }, { midi: 65, beats: 0.5 },
+  { midi: 65, beats: 0.5 }, { midi: 67, beats: 0.5 }, { midi: 69, beats: 0.5 }, { midi: 70, beats: 0.5 }, { midi: 72, beats: 0.5 }, { midi: 74, beats: 0.5 },
+  { midi: 75, beats: 1 }, { midi: -1, beats: 1 }, { midi: 75, beats: 1 },
+  { midi: 72, beats: 3 },
+];
+
 const twinkleBuilt = buildNotes('twinkle', twinkleSeq, 4);
 const odeBuilt = buildNotes('ode', odeSeq, 4);
 const openBuilt = buildNotes('open', openStringSeq, 4);
+const loinBuilt = buildNotes('loindubal', loinDuBalSeq, 3);
 
 export const BUILT_IN_SCORES: ParsedScore[] = [
   {
@@ -113,6 +139,17 @@ export const BUILT_IN_SCORES: ParsedScore[] = [
     beatUnit: 4,
     totalBeats: odeBuilt.totalBeats,
     notes: odeBuilt.notes,
+    sourceType: 'builtin',
+  },
+  {
+    id: 'loin-du-bal-waltz',
+    title: 'Loin du Bal.（遠離舞會 — 小提琴主題）',
+    composer: 'Ernest Gillet (3/4 圓舞曲 · B♭大調)',
+    bpm: 138,
+    beatsPerMeasure: 3,
+    beatUnit: 4,
+    totalBeats: loinBuilt.totalBeats,
+    notes: loinBuilt.notes,
     sourceType: 'builtin',
   },
   {

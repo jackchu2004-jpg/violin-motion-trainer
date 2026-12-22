@@ -10,6 +10,7 @@ import {
   stripDataUrlPrefix,
 } from './promptBuilder';
 import { generateOfflineFeedback } from './offlineFallback';
+import { resolveOllamaModelName } from '../music/imageScoreRecognizer';
 
 const REQUEST_TIMEOUT_MS = 45000;
 
@@ -126,9 +127,10 @@ export async function requestCoachFeedback(
 
   try {
     if (settings.provider === 'ollama') {
+      const resolvedModel = await resolveOllamaModelName(settings.ollamaModel || 'gemma4');
       const images = topKeyframes.map((kf) => stripDataUrlPrefix(kf.imageDataUrl));
       const payload = {
-        model: settings.ollamaModel || 'gemma4',
+        model: resolvedModel,
         stream: false,
         messages: [
           { role: 'system', content: COACH_SYSTEM_PROMPT },
@@ -160,7 +162,7 @@ export async function requestCoachFeedback(
         createdAt: Date.now(),
         text,
         providerUsed: 'ollama',
-        modelName: settings.ollamaModel || 'gemma4',
+        modelName: resolvedModel,
       };
     }
 

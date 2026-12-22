@@ -593,6 +593,7 @@ export function PracticeStudio({
     <div style={{ display: 'flex', flexDirection: 'column', gap: '18px' }}>
       {/* Top: Interactive Sheet Music, Accompaniment & Tempo/Pitch Comparator */}
       <ScorePracticePanel
+        settings={settings}
         latestPitch={detectedPitch}
         isTrackingActive={mode !== 'idle'}
         onActiveScoreChange={(st) => {

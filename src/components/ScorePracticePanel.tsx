@@ -1,9 +1,14 @@
 import { useEffect, useRef, useState } from 'react';
 import {
+  Edit3,
+  Eye,
+  EyeOff,
   FileMusic,
   Headphones,
+  Loader2,
   Music2,
   Play,
+  Sparkles,
   Square,
   Upload,
   Volume2,
@@ -11,6 +16,7 @@ import {
   X,
 } from 'lucide-react';
 import type {
+  AppSettings,
   MusicalAccuracySummary,
   NoteComparisonResult,
   ParsedScore,
@@ -23,6 +29,12 @@ import {
   parseMusicXmlText,
   parseMxlBuffer,
 } from '../music/scoreParser';
+import {
+  parseNoteSequenceShorthand,
+  prepareImageForOmr,
+  recognizeScoreFromImage,
+  serializeScoreToShorthand,
+} from '../music/imageScoreRecognizer';
 import {
   ScoreComparator,
   type LiveComparisonFeedback,
@@ -39,6 +51,7 @@ export interface ActiveScoreState {
 }
 
 interface ScorePracticePanelProps {
+  settings: AppSettings;
   latestPitch: PitchResult;
   isTrackingActive: boolean;
   onActiveScoreChange: (state: ActiveScoreState) => void;
@@ -61,6 +74,7 @@ function getNoteColor(result?: NoteComparisonResult, isActive = false): string {
 }
 
 export function ScorePracticePanel({
+  settings,
   latestPitch,
   isTrackingActive,
   onActiveScoreChange,
@@ -68,19 +82,33 @@ export function ScorePracticePanel({
 }: ScorePracticePanelProps) {
   const [scores, setScores] = useState<ParsedScore[]>(BUILT_IN_SCORES);
   const [selectedScoreId, setSelectedScoreId] = useState<string>(BUILT_IN_SCORES[0].id);
+
+  // Reference image / PDF stand (decoupled from playable score so both work simultaneously!)
   const [visualDoc, setVisualDoc] = useState<{
     name: string;
     url: string;
     kind: 'pdf' | 'image';
+    showPreview: boolean;
+    base64?: string;
+    dataUrl?: string;
   } | null>(null);
+
+  const [isRecognizingImage, setIsRecognizingImage] = useState(false);
+  const [omrNotice, setOmrNotice] = useState<string>('');
   const [importError, setImportError] = useState<string>('');
 
+  // Inline Shorthand Editor state
+  const [editorOpen, setEditorOpen] = useState(false);
+  const [editTitle, setEditTitle] = useState('');
+  const [editBpm, setEditBpm] = useState(108);
+  const [editBeatsPerMeasure, setEditBeatsPerMeasure] = useState(4);
+  const [editShorthand, setEditShorthand] = useState('');
+
   const [audioFileName, setAudioFileName] = useState<string | null>(null);
-  const [audioVolume, setAudioVolume] = useState<number>(0.7);
+  const [audioVolume, setAudioVolume] = useState<number>(0.75);
   const [speedMultiplier, setSpeedMultiplier] = useState<number>(1.0);
-  const [manualBpm, setManualBpm] = useState<number>(80);
   const [metronomeOn, setMetronomeOn] = useState<boolean>(true);
-  const [guideToneOn, setGuideToneOn] = useState<boolean>(false);
+  const [guideToneOn, setGuideToneOn] = useState<boolean>(true); // Default ON so practice guide tones play immediately!
 
   const [isPlaying, setIsPlaying] = useState<boolean>(false);
   const [currentBeat, setCurrentBeat] = useState<number>(0);
@@ -98,9 +126,7 @@ export function ScorePracticePanel({
 
   const selectedScore =
     scores.find((s) => s.id === selectedScoreId) ?? scores[0] ?? null;
-  const effectiveBpm = visualDoc
-    ? manualBpm
-    : Math.round((selectedScore?.bpm ?? 84) * speedMultiplier);
+  const effectiveBpm = Math.round((selectedScore?.bpm ?? 84) * speedMultiplier);
 
   useEffect(() => {
     const player = playerRef.current;
@@ -115,7 +141,7 @@ export function ScorePracticePanel({
         URL.revokeObjectURL(visualDoc.url);
       }
     };
-  }, [visualDoc]);
+  }, [visualDoc?.url]);
 
   useEffect(() => {
     playerRef.current.setVolume(audioVolume);
@@ -125,19 +151,27 @@ export function ScorePracticePanel({
     playerRef.current.setAccompanimentSpeed(speedMultiplier);
   }, [speedMultiplier]);
 
+  const openEditorForScore = (sc: ParsedScore) => {
+    setEditTitle(sc.title);
+    setEditBpm(sc.bpm);
+    setEditBeatsPerMeasure(sc.beatsPerMeasure);
+    setEditShorthand(serializeScoreToShorthand(sc));
+    setEditorOpen(true);
+  };
+
   const stopPlayback = (emitSummary = false) => {
     setIsPlaying(false);
     setCountInLeft(0);
     playerRef.current.stopAccompaniment();
     onActiveScoreChange({
       isPlaying: false,
-      score: visualDoc ? null : selectedScore,
+      score: selectedScore,
       currentNote: null,
       currentBeat: 0,
       countInBeatsLeft: 0,
     });
 
-    if (emitSummary && comparatorRef.current && !visualDoc) {
+    if (emitSummary && comparatorRef.current) {
       const summary = comparatorRef.current.summarize();
       setLastSummary(summary);
       if (summary.evaluatedNotes > 0) {
@@ -146,19 +180,15 @@ export function ScorePracticePanel({
     }
   };
 
-  // Main high-precision score playback, metronome & pitch/tempo comparison loop
+  // Main score playback, metronome, guide tone & pitch/tempo comparison loop
   useEffect(() => {
-    if (!isPlaying) return;
-    const score = visualDoc ? null : selectedScore;
+    if (!isPlaying || !selectedScore) return;
+    const score = selectedScore;
     const bpm = effectiveBpm;
-    const beatsPerMeasure = score?.beatsPerMeasure ?? 4;
+    const beatsPerMeasure = score.beatsPerMeasure;
     const msPerBeat = 60_000 / Math.max(30, bpm);
 
-    if (score) {
-      comparatorRef.current = new ScoreComparator(score, speedMultiplier);
-    } else {
-      comparatorRef.current = null;
-    }
+    comparatorRef.current = new ScoreComparator(score, speedMultiplier);
 
     const startTimeMs = performance.now();
     let lastClickedBeatInt = -999;
@@ -171,7 +201,7 @@ export function ScorePracticePanel({
       const elapsedMs = nowMs - startTimeMs;
       const totalBeatsElapsed = elapsedMs / msPerBeat;
 
-      // 1-bar count-in (beats -beatsPerMeasure .. 0)
+      // 1-bar count-in
       const beatRel = totalBeatsElapsed - beatsPerMeasure;
       const beatFloor = Math.floor(beatRel);
 
@@ -207,63 +237,80 @@ export function ScorePracticePanel({
 
       setCurrentBeat(beatRel);
 
-      if (score && comparatorRef.current) {
-        if (beatRel >= score.totalBeats) {
-          cancelAnimationFrame(rafId);
-          stopPlayback(true);
-          return;
-        }
+      if (beatRel >= score.totalBeats) {
+        cancelAnimationFrame(rafId);
+        stopPlayback(true);
+        return;
+      }
 
-        const fb = comparatorRef.current.ingestPitch(beatRel, latestPitchRef.current);
-        setLiveFeedback(fb);
+      const fb = comparatorRef.current!.ingestPitch(beatRel, latestPitchRef.current);
+      setLiveFeedback(fb);
 
-        if (
-          guideToneOn &&
-          fb.targetNote &&
-          !fb.targetNote.isRest &&
-          fb.targetNote.id !== lastGuidedNoteId
-        ) {
-          lastGuidedNoteId = fb.targetNote.id;
-          playerRef.current.playReferenceTone(
-            fb.targetNote.frequency,
-            (fb.targetNote.durationBeats * msPerBeat) / 1000
-          );
-        }
+      if (
+        guideToneOn &&
+        fb.targetNote &&
+        !fb.targetNote.isRest &&
+        fb.targetNote.id !== lastGuidedNoteId
+      ) {
+        lastGuidedNoteId = fb.targetNote.id;
+        playerRef.current.playReferenceTone(
+          fb.targetNote.frequency,
+          (fb.targetNote.durationBeats * msPerBeat) / 1000
+        );
+      }
 
-        onActiveScoreChange({
-          isPlaying: true,
-          score,
-          currentNote: fb.targetNote,
-          currentBeat: beatRel,
-          countInBeatsLeft: 0,
-        });
+      onActiveScoreChange({
+        isPlaying: true,
+        score,
+        currentNote: fb.targetNote,
+        currentBeat: beatRel,
+        countInBeatsLeft: 0,
+      });
 
-        // Auto-scroll SVG score smoothly
-        if (scrollWrapRef.current) {
-          const playheadX = STAFF_LEFT_PAD + beatRel * BEAT_WIDTH;
-          const targetScroll = Math.max(0, playheadX - scrollWrapRef.current.clientWidth * 0.32);
-          scrollWrapRef.current.scrollLeft = targetScroll;
-        }
-      } else {
-        onActiveScoreChange({
-          isPlaying: true,
-          score: null,
-          currentNote: null,
-          currentBeat: beatRel,
-          countInBeatsLeft: 0,
-        });
+      if (scrollWrapRef.current) {
+        const playheadX = STAFF_LEFT_PAD + beatRel * BEAT_WIDTH;
+        const targetScroll = Math.max(0, playheadX - scrollWrapRef.current.clientWidth * 0.32);
+        scrollWrapRef.current.scrollLeft = targetScroll;
       }
     };
 
     rafId = requestAnimationFrame(tick);
     return () => cancelAnimationFrame(rafId);
-  }, [isPlaying, effectiveBpm, metronomeOn, guideToneOn, speedMultiplier, selectedScore, visualDoc]);
+  }, [isPlaying, effectiveBpm, metronomeOn, guideToneOn, speedMultiplier, selectedScore]);
+
+  const runImageOmr = async (base64: string, dataUrl: string, filename: string) => {
+    setIsRecognizingImage(true);
+    setImportError('');
+    setOmrNotice(
+      '🔍 正在請 AI 視覺模型辨識圖片中的小提琴聲部音符（本機 Gemma 4 約需 15～45 秒），完成後即可播放練習輔助示範音...'
+    );
+    try {
+      const recognized = await recognizeScoreFromImage(base64, dataUrl, filename, settings);
+      setScores((prev) => [recognized, ...prev]);
+      setSelectedScoreId(recognized.id);
+      setGuideToneOn(true);
+      setLastSummary(null);
+      setLiveFeedback(null);
+      setOmrNotice(
+        `✅ 已從圖片辨識出 ${recognized.notes.length} 個音符（${recognized.beatsPerMeasure}/${recognized.beatUnit} 拍 · ${recognized.bpm} BPM）！點擊「開始跟譜練習」即可發出練習輔助示範音，若有個別音符誤差可按「微調音符」。`
+      );
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      setOmrNotice('');
+      setImportError(
+        `圖片 AI 識譜未成功（${msg}）。你仍可對照上方原譜圖片，點擊「微調音符」手動輸入或選擇內建曲目來播放輔助示範音。`
+      );
+    } finally {
+      setIsRecognizingImage(false);
+    }
+  };
 
   const handleScoreFileUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     e.target.value = '';
     if (!file) return;
     setImportError('');
+    setOmrNotice('');
     stopPlayback(false);
 
     const lower = file.name.toLowerCase();
@@ -271,41 +318,75 @@ export function ScorePracticePanel({
       if (lower.endsWith('.xml') || lower.endsWith('.musicxml')) {
         const text = await file.text();
         const parsed = parseMusicXmlText(text, file.name);
-        setVisualDoc(null);
         setScores((prev) => [parsed, ...prev]);
         setSelectedScoreId(parsed.id);
+        setGuideToneOn(true);
         setLastSummary(null);
         setLiveFeedback(null);
       } else if (lower.endsWith('.mxl')) {
         const buf = await file.arrayBuffer();
         const parsed = await parseMxlBuffer(buf, file.name);
-        setVisualDoc(null);
         setScores((prev) => [parsed, ...prev]);
         setSelectedScoreId(parsed.id);
+        setGuideToneOn(true);
         setLastSummary(null);
         setLiveFeedback(null);
       } else if (lower.endsWith('.mid') || lower.endsWith('.midi')) {
         const buf = await file.arrayBuffer();
         const parsed = parseMidiBuffer(buf, file.name);
-        setVisualDoc(null);
         setScores((prev) => [parsed, ...prev]);
         setSelectedScoreId(parsed.id);
+        setGuideToneOn(true);
         setLastSummary(null);
         setLiveFeedback(null);
       } else if (lower.endsWith('.pdf')) {
         const url = URL.createObjectURL(file);
-        setVisualDoc({ name: file.name, url, kind: 'pdf' });
-        setLastSummary(null);
+        setVisualDoc({ name: file.name, url, kind: 'pdf', showPreview: true });
+        setOmrNotice(
+          '📄 已載入 PDF 電子譜架。若要開啟逐音練習輔助音，建議改匯出 MusicXML / 截圖圖片進行 AI 識譜，或點「微調音符」快速輸入旋律。'
+        );
       } else if (/\.(png|jpg|jpeg|webp)$/i.test(lower)) {
         const url = URL.createObjectURL(file);
-        setVisualDoc({ name: file.name, url, kind: 'image' });
-        setLastSummary(null);
+        const prepared = await prepareImageForOmr(file);
+        setVisualDoc({
+          name: file.name,
+          url,
+          kind: 'image',
+          showPreview: true,
+          base64: prepared.base64,
+          dataUrl: prepared.dataUrl,
+        });
+        await runImageOmr(prepared.base64, prepared.dataUrl, file.name);
       } else {
         setImportError('不支援的曲譜格式，請選擇 .musicxml、.xml、.mxl、.mid、.pdf 或圖片檔。');
       }
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
       setImportError(`曲譜解析失敗：${msg}`);
+    }
+  };
+
+  const handleApplyShorthandEdit = () => {
+    setImportError('');
+    try {
+      const updated = parseNoteSequenceShorthand(editShorthand, {
+        id: selectedScore?.sourceType === 'builtin' ? undefined : selectedScore?.id,
+        title: editTitle,
+        bpm: editBpm,
+        beatsPerMeasure: editBeatsPerMeasure,
+      });
+      setScores((prev) => {
+        const exists = prev.some((s) => s.id === updated.id);
+        return exists
+          ? prev.map((s) => (s.id === updated.id ? updated : s))
+          : [updated, ...prev];
+      });
+      setSelectedScoreId(updated.id);
+      setGuideToneOn(true);
+      setEditorOpen(false);
+      setOmrNotice(`✅ 已套用自訂／微調曲譜「${updated.title}」（共 ${updated.notes.length} 個音符），可立即播放輔助示範音！`);
+    } catch (err) {
+      setImportError(err instanceof Error ? err.message : String(err));
     }
   };
 
@@ -322,9 +403,10 @@ export function ScorePracticePanel({
     setAudioFileName(null);
   };
 
-  // Tuning needle calculation (-50..+50 cents clamped)
   const displayCents =
-    !visualDoc && isPlaying && liveFeedback?.liveCentsError !== null && liveFeedback?.liveCentsError !== undefined
+    isPlaying &&
+    liveFeedback?.liveCentsError !== null &&
+    liveFeedback?.liveCentsError !== undefined
       ? liveFeedback.liveCentsError
       : latestPitch.chromaticCents ?? null;
   const clampedNeedlePct =
@@ -340,7 +422,7 @@ export function ScorePracticePanel({
       <div className="panel-header" style={{ flexWrap: 'wrap', gap: '10px' }}>
         <div className="panel-title">
           <FileMusic size={18} color="#f4c96b" />
-          <span>曲譜與伴奏陪練台（節拍 × 音準比對）</span>
+          <span>曲譜與伴奏陪練台（AI 圖片識譜 × 節拍音準比對）</span>
         </div>
 
         <div className="btn-group">
@@ -362,10 +444,10 @@ export function ScorePracticePanel({
           <button
             className="btn btn-secondary btn-sm"
             onClick={() => scoreInputRef.current?.click()}
-            disabled={isPlaying}
+            disabled={isPlaying || isRecognizingImage}
           >
             <Upload size={14} />
-            <span>匯入曲譜</span>
+            <span>匯入曲譜 / 圖片</span>
           </button>
 
           <button
@@ -377,9 +459,23 @@ export function ScorePracticePanel({
             <span>匯入伴奏音檔</span>
           </button>
 
+          {selectedScore && (
+            <button
+              className="btn btn-secondary btn-sm"
+              onClick={() =>
+                editorOpen ? setEditorOpen(false) : openEditorForScore(selectedScore)
+              }
+              disabled={isPlaying}
+            >
+              <Edit3 size={14} />
+              <span>{editorOpen ? '關閉編輯' : '微調音符'}</span>
+            </button>
+          )}
+
           {!isPlaying ? (
             <button
               className="btn btn-primary btn-sm"
+              disabled={isRecognizingImage || !selectedScore}
               onClick={() => {
                 setLastSummary(null);
                 setLiveFeedback(null);
@@ -404,62 +500,36 @@ export function ScorePracticePanel({
       {/* Controls Toolbar */}
       <div className="score-toolbar">
         <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
-          {visualDoc ? (
-            <div className="hud-chip demo">
-              <span>電子譜架：{visualDoc.name}</span>
-              <button
-                onClick={() => setVisualDoc(null)}
-                title="切回數位五線譜"
-                style={{ marginLeft: 4, display: 'inline-flex' }}
-              >
-                <X size={13} />
-              </button>
-            </div>
-          ) : (
-            <select
-              className="form-select score-select"
-              value={selectedScoreId}
-              disabled={isPlaying}
-              onChange={(e) => {
-                setSelectedScoreId(e.target.value);
-                setLastSummary(null);
-                setLiveFeedback(null);
-              }}
-            >
-              {scores.map((s) => (
-                <option key={s.id} value={s.id}>
-                  {s.title}（原速 {s.bpm} BPM · {s.beatsPerMeasure}/{s.beatUnit}）
-                </option>
-              ))}
-            </select>
-          )}
+          <select
+            className="form-select score-select"
+            value={selectedScoreId}
+            disabled={isPlaying}
+            onChange={(e) => {
+              setSelectedScoreId(e.target.value);
+              setLastSummary(null);
+              setLiveFeedback(null);
+              setEditorOpen(false);
+            }}
+          >
+            {scores.map((s) => (
+              <option key={s.id} value={s.id}>
+                {s.sourceType === 'image-omr' ? '📷 [AI識譜] ' : ''}
+                {s.title}（原速 {s.bpm} BPM · {s.beatsPerMeasure}/{s.beatUnit}）
+              </option>
+            ))}
+          </select>
 
-          {visualDoc ? (
-            <label style={{ display: 'inline-flex', alignItems: 'center', gap: '6px', fontSize: '0.8rem', color: 'var(--text-secondary)' }}>
-              節拍 BPM
-              <input
-                type="number"
-                min={40}
-                max={180}
-                value={manualBpm}
-                onChange={(e) => setManualBpm(Math.max(40, Math.min(180, Number(e.target.value) || 80)))}
-                className="form-input"
-                style={{ width: '70px', padding: '4px 8px' }}
-              />
-            </label>
-          ) : (
-            <div className="speed-pills" title="練習速度（伴奏自動維持原調不變音高）">
-              {SPEED_PRESETS.map((sp) => (
-                <button
-                  key={sp}
-                  className={`speed-pill ${speedMultiplier === sp ? 'active' : ''}`}
-                  onClick={() => setSpeedMultiplier(sp)}
-                >
-                  {Math.round(sp * 100)}%
-                </button>
-              ))}
-            </div>
-          )}
+          <div className="speed-pills" title="練習速度（伴奏自動維持原調不變音高）">
+            {SPEED_PRESETS.map((sp) => (
+              <button
+                key={sp}
+                className={`speed-pill ${speedMultiplier === sp ? 'active' : ''}`}
+                onClick={() => setSpeedMultiplier(sp)}
+              >
+                {Math.round(sp * 100)}%
+              </button>
+            ))}
+          </div>
 
           <span className="hud-chip" style={{ fontSize: '0.76rem' }}>
             {effectiveBpm} BPM
@@ -473,17 +543,175 @@ export function ScorePracticePanel({
           >
             {metronomeOn ? '節拍器：開' : '節拍器：關'}
           </button>
-          {!visualDoc && (
-            <button
-              className={`speed-pill ${guideToneOn ? 'active' : ''}`}
-              onClick={() => setGuideToneOn((v) => !v)}
-              title="輕聲播放曲譜參考音高協助對準音準"
-            >
-              {guideToneOn ? '示範音：開' : '示範音：關'}
-            </button>
-          )}
+          <button
+            className={`speed-pill ${guideToneOn ? 'active' : ''}`}
+            onClick={() => setGuideToneOn((v) => !v)}
+            title="同步播放曲譜練習輔助示範音，幫助對準音高與旋律"
+          >
+            {guideToneOn ? '練習輔助示範音：開' : '練習輔助示範音：關'}
+          </button>
         </div>
       </div>
+
+      {/* Reference Image / PDF Preview Bar & Collapsible Viewer */}
+      {visualDoc && (
+        <div className="visual-score-stand">
+          <div
+            style={{
+              display: 'flex',
+              alignItems: 'center',
+              justifyContent: 'space-between',
+              gap: '8px',
+              marginBottom: visualDoc.showPreview ? '8px' : 0,
+              flexWrap: 'wrap',
+            }}
+          >
+            <span style={{ fontSize: '0.82rem', fontWeight: 600, color: 'var(--accent-gold)' }}>
+              原譜對照：{visualDoc.name}
+            </span>
+            <div className="btn-group">
+              {visualDoc.kind === 'image' && visualDoc.base64 && visualDoc.dataUrl && (
+                <button
+                  className="btn btn-secondary btn-sm"
+                  disabled={isRecognizingImage || isPlaying}
+                  onClick={() =>
+                    void runImageOmr(visualDoc.base64!, visualDoc.dataUrl!, visualDoc.name)
+                  }
+                >
+                  {isRecognizingImage ? <Loader2 size={13} /> : <Sparkles size={13} />}
+                  <span>{isRecognizingImage ? 'AI 識譜中...' : '重新 AI 識譜'}</span>
+                </button>
+              )}
+              <button
+                className="btn btn-secondary btn-sm"
+                onClick={() =>
+                  setVisualDoc((prev) =>
+                    prev ? { ...prev, showPreview: !prev.showPreview } : null
+                  )
+                }
+              >
+                {visualDoc.showPreview ? <EyeOff size={13} /> : <Eye size={13} />}
+                <span>{visualDoc.showPreview ? '收合原譜' : '展開原譜'}</span>
+              </button>
+              <button
+                className="btn btn-secondary btn-sm"
+                onClick={() => setVisualDoc(null)}
+                title="移除原譜預覽"
+              >
+                <X size={13} />
+              </button>
+            </div>
+          </div>
+
+          {visualDoc.showPreview &&
+            (visualDoc.kind === 'pdf' ? (
+              <iframe
+                src={visualDoc.url}
+                title={visualDoc.name}
+                style={{
+                  width: '100%',
+                  height: '300px',
+                  border: 'none',
+                  borderRadius: '10px',
+                  background: '#fff',
+                }}
+              />
+            ) : (
+              <img
+                src={visualDoc.url}
+                alt={visualDoc.name}
+                style={{
+                  width: '100%',
+                  maxHeight: '300px',
+                  objectFit: 'contain',
+                  borderRadius: '10px',
+                  background: '#fff',
+                }}
+              />
+            ))}
+        </div>
+      )}
+
+      {/* OMR Status / Error Notices */}
+      {omrNotice && (
+        <div
+          className="score-summary-bar"
+          style={{
+            background: isRecognizingImage
+              ? 'var(--accent-amber-soft)'
+              : 'var(--status-good-soft)',
+            borderColor: isRecognizingImage
+              ? 'rgba(229, 169, 60, 0.45)'
+              : 'rgba(34, 197, 94, 0.4)',
+          }}
+        >
+          {omrNotice}
+        </div>
+      )}
+      {importError && <div className="coach-fallback-note">{importError}</div>}
+
+      {/* Inline Quick Shorthand Note Editor */}
+      {editorOpen && (
+        <div
+          style={{
+            padding: '12px',
+            borderRadius: 'var(--radius-md)',
+            background: 'var(--bg-card)',
+            border: '1px solid var(--border-strong)',
+            display: 'flex',
+            flexDirection: 'column',
+            gap: '10px',
+          }}
+        >
+          <div style={{ display: 'flex', gap: '10px', flexWrap: 'wrap' }}>
+            <input
+              className="form-input"
+              style={{ flex: 2, minWidth: 180 }}
+              value={editTitle}
+              onChange={(e) => setEditTitle(e.target.value)}
+              placeholder="曲譜標題"
+            />
+            <label style={{ display: 'inline-flex', alignItems: 'center', gap: '6px', fontSize: '0.8rem' }}>
+              BPM
+              <input
+                type="number"
+                className="form-input"
+                style={{ width: 72 }}
+                value={editBpm}
+                onChange={(e) => setEditBpm(Number(e.target.value) || 100)}
+              />
+            </label>
+            <label style={{ display: 'inline-flex', alignItems: 'center', gap: '6px', fontSize: '0.8rem' }}>
+              每小節拍數
+              <input
+                type="number"
+                className="form-input"
+                style={{ width: 62 }}
+                value={editBeatsPerMeasure}
+                onChange={(e) => setEditBeatsPerMeasure(Number(e.target.value) || 4)}
+              />
+            </label>
+          </div>
+          <div style={{ fontSize: '0.76rem', color: 'var(--text-secondary)' }}>
+            格式：<code>音名:拍數</code>（以空白或 <code>|</code> 分隔，休止符用 <code>Rest:1</code>，降記號用 <code>Bb4</code>、升記號用 <code>F#5</code>）
+          </div>
+          <textarea
+            className="form-input"
+            rows={3}
+            style={{ fontFamily: 'var(--font-mono)', fontSize: '0.8rem', resize: 'vertical' }}
+            value={editShorthand}
+            onChange={(e) => setEditShorthand(e.target.value)}
+          />
+          <div style={{ display: 'flex', justifyContent: 'flex-end', gap: '8px' }}>
+            <button className="btn btn-secondary btn-sm" onClick={() => setEditorOpen(false)}>
+              取消
+            </button>
+            <button className="btn btn-primary btn-sm" onClick={handleApplyShorthandEdit}>
+              套用並更新輔助音
+            </button>
+          </div>
+        </div>
+      )}
 
       {/* Accompaniment Audio Bar */}
       {audioFileName && (
@@ -513,38 +741,18 @@ export function ScorePracticePanel({
         </div>
       )}
 
-      {importError && <div className="coach-fallback-note">{importError}</div>}
-
-      {/* Score Viewer: Interactive SVG Staff OR PDF/Image Digital Music Stand */}
-      {visualDoc ? (
-        <div className="visual-score-stand">
-          {visualDoc.kind === 'pdf' ? (
-            <iframe
-              src={visualDoc.url}
-              title={visualDoc.name}
-              style={{ width: '100%', height: '320px', border: 'none', borderRadius: '10px', background: '#fff' }}
-            />
-          ) : (
-            <img
-              src={visualDoc.url}
-              alt={visualDoc.name}
-              style={{ width: '100%', maxHeight: '320px', objectFit: 'contain', borderRadius: '10px', background: '#fff' }}
-            />
-          )}
+      {/* Interactive Playable SVG Staff */}
+      {selectedScore && (
+        <div ref={scrollWrapRef} className="svg-score-scroll">
+          <SvgStaff
+            score={selectedScore}
+            currentBeat={currentBeat}
+            isPlaying={isPlaying}
+            countInLeft={countInLeft}
+            completedResults={liveFeedback?.completedResults ?? {}}
+            activeNoteId={liveFeedback?.targetNote?.id ?? null}
+          />
         </div>
-      ) : (
-        selectedScore && (
-          <div ref={scrollWrapRef} className="svg-score-scroll">
-            <SvgStaff
-              score={selectedScore}
-              currentBeat={currentBeat}
-              isPlaying={isPlaying}
-              countInLeft={countInLeft}
-              completedResults={liveFeedback?.completedResults ?? {}}
-              activeNoteId={liveFeedback?.targetNote?.id ?? null}
-            />
-          </div>
-        )
       )}
 
       {/* Live Intonation Needle + Rhythm & Beat Pulse Strip */}
@@ -553,7 +761,7 @@ export function ScorePracticePanel({
           <div className="musical-hud-label">
             {countInLeft > 0
               ? `預備拍倒數：${countInLeft}`
-              : !visualDoc && liveFeedback?.targetNote
+              : liveFeedback?.targetNote
                 ? `目標音：${liveFeedback.targetNote.pitchName}（${liveFeedback.targetNote.recommendedString ?? ''}弦 ${liveFeedback.targetNote.fingerNumber ?? 0}指）`
                 : latestPitch.noteName
                   ? `即時音高：${latestPitch.noteName} (${latestPitch.frequency?.toFixed(1)} Hz)`
@@ -581,7 +789,7 @@ export function ScorePracticePanel({
           <div className="tuner-scale">
             <span>-50¢ 偏低 ♭</span>
             <span style={{ color: 'var(--text-primary)', fontWeight: 600 }}>
-              {!visualDoc && isPlaying && liveFeedback
+              {isPlaying && liveFeedback
                 ? liveFeedback.liveIntonationLabel
                 : displayCents !== null
                   ? `${displayCents >= 0 ? '+' : ''}${displayCents}¢`
@@ -623,7 +831,9 @@ export function ScorePracticePanel({
                       : 'var(--text-secondary)',
             }}
           >
-            {isPlaying && liveFeedback ? liveFeedback.liveRhythmLabel : '點擊「開始跟譜練習」啟動節拍比對'}
+            {isPlaying && liveFeedback
+              ? liveFeedback.liveRhythmLabel
+              : '點擊「開始跟譜練習」啟動輔助音與節拍比對'}
           </div>
         </div>
       </div>
@@ -671,7 +881,6 @@ function SvgStaff({
 }) {
   const height = 144;
   const lineGap = 11;
-  // Bottom staff line = E4 (diatonic step 2) at y = 96
   const e4Y = 96;
   const stepToY = (diatonicStep: number) => e4Y - (diatonicStep - 2) * (lineGap / 2);
 
@@ -681,7 +890,6 @@ function SvgStaff({
 
   return (
     <svg width={width} height={height} style={{ display: 'block' }}>
-      {/* 5 Treble Staff Lines (E4, G4, B4, D5, F5 -> steps 2, 4, 6, 8, 10) */}
       {[2, 4, 6, 8, 10].map((st) => {
         const y = stepToY(st);
         return (
@@ -697,7 +905,6 @@ function SvgStaff({
         );
       })}
 
-      {/* Treble Clef & Time Signature */}
       <text x={16} y={96} fill="#e5a93c" fontSize="42" fontFamily="serif">
         𝄞
       </text>
@@ -708,7 +915,6 @@ function SvgStaff({
         {score.beatUnit}
       </text>
 
-      {/* Measure bar lines & numbers */}
       {Array.from({ length: numMeasures + 1 }).map((_, idx) => {
         const x = STAFF_LEFT_PAD + idx * score.beatsPerMeasure * BEAT_WIDTH - 10;
         return (
@@ -730,14 +936,19 @@ function SvgStaff({
         );
       })}
 
-      {/* Notes */}
       {score.notes.map((n) => {
         const x = STAFF_LEFT_PAD + n.startBeat * BEAT_WIDTH + 10;
         if (n.isRest) {
           return (
-            <text key={n.id} x={x} y={78} fill="#64748b" fontSize="16" fontFamily="serif">
-              𝄽
-            </text>
+            <path
+              key={n.id}
+              d={`M ${x - 2} 62 L ${x + 3} 69 L ${x - 3} 77 L ${x + 3} 85`}
+              fill="none"
+              stroke="#64748b"
+              strokeWidth={2}
+              strokeLinecap="round"
+              strokeLinejoin="round"
+            />
           );
         }
 
@@ -749,7 +960,6 @@ function SvgStaff({
         const isHollow = n.durationBeats >= 2;
         const stemUp = step < 6;
 
-        // Ledger lines below E4 (C4=0, A3=-2, G3=-3) or above F5 (A5=12)
         const ledgerSteps: number[] = [];
         for (let s = 0; s >= step; s -= 2) ledgerSteps.push(s);
         for (let s = 12; s <= step; s += 2) ledgerSteps.push(s);
@@ -800,7 +1010,6 @@ function SvgStaff({
               />
             )}
 
-            {/* String + Beginner Finger Hint below staff */}
             <text
               x={x}
               y={132}
@@ -809,13 +1018,13 @@ function SvgStaff({
               fontSize="10"
               fontFamily="JetBrains Mono, monospace"
             >
-              {n.recommendedString ?? ''}{n.fingerNumber ?? ''}
+              {n.recommendedString ?? ''}
+              {n.fingerNumber ?? ''}
             </text>
           </g>
         );
       })}
 
-      {/* Scrolling Playhead Cursor */}
       {isPlaying && countInLeft === 0 && (
         <line
           x1={playheadX}
