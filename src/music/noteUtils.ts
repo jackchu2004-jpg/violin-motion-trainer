@@ -38,14 +38,20 @@ export function centsBetween(freqA: number, freqB: number): number {
   return 1200 * Math.log2(freqA / freqB);
 }
 
-/**
- * Maps a MIDI note in 1st-position violin range (G3=55 .. B5=83+) to
- * its ergonomic string and beginner finger number (0=open, 1..4).
- */
-export function assignViolinStringAndFinger(midi: number): {
+export interface ViolinFingerPlacement {
   string: ViolinString;
   finger: 0 | 1 | 2 | 3 | 4;
-} {
+  semitoneOffset: number;
+  fingerLabel: string;
+  positionHint: string;
+}
+
+/**
+ * Maps a MIDI note in 1st-position violin range (G3=55 .. B5=83+) to
+ * its ergonomic string, beginner finger number (0=open, 1..4), exact semitone offset,
+ * and pedagogical fingerboard placement hint (distinguishing low-1, low-2, high-2, etc.).
+ */
+export function assignViolinStringAndFinger(midi: number): ViolinFingerPlacement {
   let str: ViolinString;
   let openMidi: number;
 
@@ -63,15 +69,56 @@ export function assignViolinStringAndFinger(midi: number): {
     openMidi = 76; // E5
   }
 
-  const semitones = Math.max(0, midi - openMidi);
+  const semitoneOffset = Math.max(0, Math.round(midi - openMidi));
   let finger: 0 | 1 | 2 | 3 | 4 = 0;
-  if (semitones === 0) finger = 0;
-  else if (semitones <= 2) finger = 1;
-  else if (semitones <= 4) finger = 2;
-  else if (semitones <= 6) finger = 3;
-  else finger = 4;
+  let fingerLabel = '0';
+  let positionHint = '空弦（不按弦）';
 
-  return { string: str, finger };
+  if (semitoneOffset === 0) {
+    finger = 0;
+    fingerLabel = '0';
+    positionHint = '空弦（不按弦）';
+  } else if (semitoneOffset === 1) {
+    finger = 1;
+    fingerLabel = '低1';
+    positionHint = '低1指（退近弦枕半音）';
+  } else if (semitoneOffset === 2) {
+    finger = 1;
+    fingerLabel = '1';
+    positionHint = '1指（對齊第1條把位線）';
+  } else if (semitoneOffset === 3) {
+    finger = 2;
+    fingerLabel = '低2';
+    positionHint = '低2指（緊貼1指）';
+  } else if (semitoneOffset === 4) {
+    finger = 2;
+    fingerLabel = '2';
+    positionHint = '高2指（緊貼3指把位線）';
+  } else if (semitoneOffset === 5) {
+    finger = 3;
+    fingerLabel = '3';
+    positionHint = '3指（對齊第3條把位線）';
+  } else if (semitoneOffset === 6) {
+    finger = 3;
+    fingerLabel = '高3';
+    positionHint = '高3指（向4指延伸半音）';
+  } else if (semitoneOffset === 7) {
+    finger = 4;
+    fingerLabel = '4';
+    positionHint = '4指（對齊第4條把位線）';
+  } else {
+    finger = 4;
+    fingerLabel = '4+';
+    positionHint = `高把位 (+${semitoneOffset} 半音)`;
+  }
+
+  return {
+    string: str,
+    finger,
+    semitoneOffset,
+    fingerLabel,
+    positionHint,
+  };
 }
 
 /**

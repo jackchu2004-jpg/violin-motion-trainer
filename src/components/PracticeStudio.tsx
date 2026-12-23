@@ -34,6 +34,7 @@ import { PracticeRecorder, summarizeTimeline } from '../recorder/practiceRecorde
 import { requestCoachFeedback } from '../ai/coachClient';
 import { speakFeedback } from '../ai/ttsService';
 import { getDrillStepAt } from '../drills/drillDefinitions';
+import { STRING_COLORS } from '../music/stringColors';
 import { CoachFeedbackPanel } from './CoachFeedbackPanel';
 import { DrillsPanel } from './DrillsPanel';
 import {
@@ -690,6 +691,11 @@ export function PracticeStudio({
                           className={`string-pill ${isSelected ? 'active' : ''} ${
                             !isSelected && isDetected ? 'detected' : ''
                           }`}
+                          style={
+                            opt !== 'AUTO' && !isSelected
+                              ? { borderBottom: `2.5px solid ${STRING_COLORS[opt].primary}` }
+                              : undefined
+                          }
                           onClick={() => setStringSelection(opt)}
                         >
                           {opt === 'AUTO' ? '自動弦' : `${opt} 弦`}

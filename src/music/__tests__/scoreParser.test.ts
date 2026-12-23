@@ -1,5 +1,8 @@
 import { describe, expect, it } from 'vitest';
 import { parseMidiBuffer, parseMusicXmlText } from '../scoreParser';
+import { BUILT_IN_SCORES } from '../builtInScores';
+import { assignViolinStringAndFinger } from '../noteUtils';
+import { STRING_COLORS } from '../stringColors';
 
 const SAMPLE_MUSICXML = `<?xml version="1.0" encoding="UTF-8"?>
 <score-partwise version="3.1">
@@ -84,5 +87,20 @@ describe('scoreParser (MusicXML & MIDI)', () => {
     expect(score.notes[1].pitchName).toBe('B4');
     expect(score.notes[1].startBeat).toBeCloseTo(1, 2);
     expect(score.notes[1].durationBeats).toBeCloseTo(2, 2);
+  });
+
+  it('does not preload Loin du Bal. and provides 4 distinct string colors with exact fingerboard positions', () => {
+    expect(BUILT_IN_SCORES.some((s) => s.id.includes('loin') || s.title.includes('遠離舞會'))).toBe(false);
+
+    const uniqueColors = new Set(Object.values(STRING_COLORS).map((c) => c.primary));
+    expect(uniqueColors.size).toBe(4);
+
+    // Open A4 (0), Low-1 Bb4 (+1), Normal-1 B4 (+2), Low-2 C5 (+3), High-2 C#5 (+4), 3rd D5 (+5)
+    expect(assignViolinStringAndFinger(69)).toMatchObject({ string: 'A', semitoneOffset: 0, fingerLabel: '0' });
+    expect(assignViolinStringAndFinger(70)).toMatchObject({ string: 'A', semitoneOffset: 1, fingerLabel: '低1' });
+    expect(assignViolinStringAndFinger(71)).toMatchObject({ string: 'A', semitoneOffset: 2, fingerLabel: '1' });
+    expect(assignViolinStringAndFinger(72)).toMatchObject({ string: 'A', semitoneOffset: 3, fingerLabel: '低2' });
+    expect(assignViolinStringAndFinger(73)).toMatchObject({ string: 'A', semitoneOffset: 4, fingerLabel: '2' });
+    expect(assignViolinStringAndFinger(74)).toMatchObject({ string: 'A', semitoneOffset: 5, fingerLabel: '3' });
   });
 });

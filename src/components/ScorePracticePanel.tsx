@@ -41,7 +41,9 @@ import {
   type LiveComparisonFeedback,
 } from '../music/scoreComparator';
 import { AccompanimentPlayer } from '../music/accompanimentPlayer';
-import { midiToDiatonicStep } from '../music/noteUtils';
+import { assignViolinStringAndFinger, midiToDiatonicStep } from '../music/noteUtils';
+import { STRING_COLORS } from '../music/stringColors';
+import { ViolinFingerboard } from './ViolinFingerboard';
 
 export interface ActiveScoreState {
   isPlaying: boolean;
@@ -80,10 +82,8 @@ function loadInitialScores(): ParsedScore[] {
   }
 }
 
-function getNoteColor(result?: NoteComparisonResult, isActive = false): string {
-  if (isActive) return '#f4c96b';
-  if (!result) return '#cbd5e1';
-  if (result.intonationGrade === 'missed') return '#64748b';
+function getAccuracyRingColor(result?: NoteComparisonResult): string | null {
+  if (!result || result.intonationGrade === 'missed') return null;
   if (result.intonationGrade === 'in-tune' && result.rhythmGrade === 'on-beat') {
     return '#22c55e';
   }
@@ -130,6 +130,7 @@ export function ScorePracticePanel({
   const [speedMultiplier, setSpeedMultiplier] = useState<number>(1.0);
   const [metronomeOn, setMetronomeOn] = useState<boolean>(true);
   const [guideToneOn, setGuideToneOn] = useState<boolean>(true); // Default ON so practice guide tones play immediately!
+  const [showFingerboard, setShowFingerboard] = useState<boolean>(true);
 
   const [isPlaying, setIsPlaying] = useState<boolean>(false);
   const [currentBeat, setCurrentBeat] = useState<number>(0);
@@ -491,6 +492,17 @@ export function ScorePracticePanel({
   const beatsPerMeasure = selectedScore?.beatsPerMeasure ?? 4;
   const currentBeatInBar = Math.floor(currentBeat) % beatsPerMeasure;
 
+  // Find upcoming non-rest note for fingerboard lookahead preview
+  const nextNote: ScoreNote | null = (() => {
+    if (!selectedScore) return null;
+    const refBeat = liveFeedback?.targetNote
+      ? liveFeedback.targetNote.startBeat
+      : currentBeat - 0.001;
+    return (
+      selectedScore.notes.find((n) => !n.isRest && n.startBeat > refBeat + 0.001) ?? null
+    );
+  })();
+
   return (
     <div className="panel-card score-panel">
       <div className="panel-header" style={{ flexWrap: 'wrap', gap: '10px' }}>
@@ -646,6 +658,13 @@ export function ScorePracticePanel({
             title="同步播放曲譜練習輔助示範音，幫助對準音高與旋律"
           >
             {guideToneOn ? '練習輔助示範音：開' : '練習輔助示範音：關'}
+          </button>
+          <button
+            className={`speed-pill ${showFingerboard ? 'active' : ''}`}
+            onClick={() => setShowFingerboard((v) => !v)}
+            title="顯示或隱藏四色弦線與按弦指板圖"
+          >
+            {showFingerboard ? '指板按弦圖：開' : '指板按弦圖：關'}
           </button>
         </div>
       </div>
@@ -857,6 +876,17 @@ export function ScorePracticePanel({
         </div>
       )}
 
+      {/* Interactive 4-Color Violin Fingerboard Pressing Visualizer */}
+      {showFingerboard && (
+        <ViolinFingerboard
+          targetNote={liveFeedback?.targetNote ?? null}
+          nextNote={nextNote}
+          latestPitch={latestPitch}
+          liveCentsError={liveFeedback?.liveCentsError ?? null}
+          isScorePlaying={isPlaying && countInLeft === 0}
+        />
+      )}
+
       {/* Live Intonation Needle + Rhythm & Beat Pulse Strip */}
       <div className="musical-hud-strip">
         <div className="musical-hud-col">
@@ -1058,7 +1088,10 @@ function SvgStaff({
         const y = stepToY(step);
         const res = completedResults[n.id];
         const isActive = n.id === activeNoteId;
-        const color = getNoteColor(res, isActive);
+        const placement = assignViolinStringAndFinger(n.midi);
+        const strColor = STRING_COLORS[placement.string].primary;
+        const accuracyColor = getAccuracyRingColor(res);
+        const noteColor = res?.intonationGrade === 'missed' ? '#64748b' : strColor;
         const isHollow = n.durationBeats >= 2;
         const stemUp = step < 6;
 
@@ -1081,11 +1114,22 @@ function SvgStaff({
             ))}
 
             {isActive && (
-              <circle cx={x} cy={y} r={12} fill="rgba(244, 201, 107, 0.22)" />
+              <circle cx={x} cy={y} r={13} fill={strColor} fillOpacity={0.28} stroke="#ffffff" strokeWidth={1.2} />
+            )}
+
+            {accuracyColor && !isActive && (
+              <circle
+                cx={x}
+                cy={y}
+                r={10.5}
+                fill="none"
+                stroke={accuracyColor}
+                strokeWidth={2}
+              />
             )}
 
             {accidental && (
-              <text x={x - 14} y={y + 4} fill={color} fontSize="13" fontWeight="700">
+              <text x={x - 14} y={y + 4} fill={noteColor} fontSize="13" fontWeight="700">
                 {accidental === '#' ? '♯' : '♭'}
               </text>
             )}
@@ -1096,8 +1140,8 @@ function SvgStaff({
               rx={6}
               ry={4.6}
               transform={`rotate(-18 ${x} ${y})`}
-              fill={isHollow ? '#0d0f14' : color}
-              stroke={color}
+              fill={isHollow ? '#0d0f14' : noteColor}
+              stroke={noteColor}
               strokeWidth={2}
             />
 
@@ -1107,7 +1151,7 @@ function SvgStaff({
                 y1={y}
                 x2={stemUp ? x + 5.5 : x - 5.5}
                 y2={stemUp ? y - 28 : y + 28}
-                stroke={color}
+                stroke={noteColor}
                 strokeWidth={1.6}
               />
             )}
@@ -1116,12 +1160,13 @@ function SvgStaff({
               x={x}
               y={132}
               textAnchor="middle"
-              fill={isActive ? '#f4c96b' : '#94a3b8'}
+              fill={isActive ? '#ffffff' : STRING_COLORS[placement.string].light}
               fontSize="10"
-              fontFamily="JetBrains Mono, monospace"
+              fontWeight={isActive ? '800' : '600'}
+              fontFamily="JetBrains Mono, Noto Sans TC, sans-serif"
             >
-              {n.recommendedString ?? ''}
-              {n.fingerNumber ?? ''}
+              {placement.string}
+              {placement.fingerLabel}
             </text>
           </g>
         );
