@@ -88,6 +88,27 @@ export async function testLlmConnection(
       };
     }
 
+    if (settings.provider === 'custom-local') {
+      const base = settings.customLocalBaseUrl.trim().replace(/\/$/, '');
+      if (!base) {
+        return { ok: false, message: '請輸入自訂本地伺服器位址（例如 http://127.0.0.1:8080/v1）' };
+      }
+      const res = await fetchWithTimeout(`${base}/models`, { method: 'GET' }, 6000);
+      if (!res.ok) {
+        return {
+          ok: false,
+          message: `自訂本地服務回應異常 (HTTP ${res.status})，請確認服務已啟動並允許 CORS`,
+        };
+      }
+      const data = (await res.json()) as { data?: Array<{ id: string }> };
+      const models = (data.data ?? []).map((m) => m.id);
+      return {
+        ok: true,
+        models,
+        message: `自訂本地端點連線成功（偵測到 ${models.length} 個模型）`,
+      };
+    }
+
     if (settings.provider === 'gemini') {
       if (!settings.geminiApiKey.trim()) {
         return { ok: false, message: '請先輸入 Gemini API Key' };
@@ -166,7 +187,16 @@ export async function requestCoachFeedback(
       };
     }
 
-    if (settings.provider === 'lmstudio') {
+    if (settings.provider === 'lmstudio' || settings.provider === 'custom-local') {
+      const endpoint =
+        settings.provider === 'lmstudio'
+          ? '/api/lmstudio/v1/chat/completions'
+          : `${settings.customLocalBaseUrl.trim().replace(/\/$/, '')}/chat/completions`;
+      const modelName =
+        settings.provider === 'lmstudio'
+          ? settings.lmstudioModel || 'gemma-4'
+          : settings.customLocalModel || 'default';
+
       const contentParts: Array<
         { type: 'text'; text: string } | { type: 'image_url'; image_url: { url: string } }
       > = [{ type: 'text', text: userPrompt }];
@@ -175,7 +205,7 @@ export async function requestCoachFeedback(
       }
 
       const payload = {
-        model: settings.lmstudioModel || 'gemma-4',
+        model: modelName,
         messages: [
           { role: 'system', content: COACH_SYSTEM_PROMPT },
           { role: 'user', content: contentParts },
@@ -183,29 +213,29 @@ export async function requestCoachFeedback(
         temperature: 0.6,
       };
 
-      const res = await fetchWithTimeout('/api/lmstudio/v1/chat/completions', {
+      const res = await fetchWithTimeout(endpoint, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(payload),
       });
 
       if (!res.ok) {
-        throw new Error(`LM Studio HTTP ${res.status}`);
+        throw new Error(`${settings.provider} HTTP ${res.status}`);
       }
       const data = (await res.json()) as {
         choices?: Array<{ message?: { content?: string } }>;
       };
       const text = data.choices?.[0]?.message?.content?.trim();
       if (!text) {
-        throw new Error('LM Studio 回傳空白內容');
+        throw new Error('本地模型回傳空白內容');
       }
 
       return {
         id: `fb-${Date.now()}`,
         createdAt: Date.now(),
         text,
-        providerUsed: 'lmstudio',
-        modelName: settings.lmstudioModel || 'gemma-4',
+        providerUsed: settings.provider,
+        modelName,
       };
     }
 

@@ -16,8 +16,17 @@ export type MetricKey =
   | 'bowHold'
   | 'rightElbow'
   | 'bowStraightness';
-export type LlmProvider = 'ollama' | 'lmstudio' | 'gemini' | 'offline';
+export type LlmProvider = 'ollama' | 'lmstudio' | 'custom-local' | 'gemini' | 'offline';
+export type PoseModelVariant = 'lite' | 'full';
 export type AppView = 'practice' | 'replay' | 'history';
+
+export interface LocalModelInfo {
+  name: string;
+  sizeBytes?: number;
+  family?: string;
+  parameterSize?: string;
+  provider: 'ollama' | 'lmstudio' | 'custom-local';
+}
 
 export interface MetricEvaluation {
   key: MetricKey;
@@ -201,8 +210,11 @@ export interface AppSettings {
   provider: LlmProvider;
   ollamaModel: string;
   lmstudioModel: string;
+  customLocalBaseUrl: string;
+  customLocalModel: string;
   geminiModel: string;
   geminiApiKey: string;
+  poseModelVariant: PoseModelVariant;
   autoFallback: boolean;
   autoPauseSec: number; // 0 = disabled
   autoSpeakFeedback: boolean;
@@ -213,8 +225,11 @@ export const DEFAULT_SETTINGS: AppSettings = {
   provider: 'ollama',
   ollamaModel: 'gemma4',
   lmstudioModel: 'gemma-4',
+  customLocalBaseUrl: 'http://127.0.0.1:8080/v1',
+  customLocalModel: 'default',
   geminiModel: 'gemini-2.5-flash',
   geminiApiKey: '',
+  poseModelVariant: 'lite',
   autoFallback: true,
   autoPauseSec: 3,
   autoSpeakFeedback: false,

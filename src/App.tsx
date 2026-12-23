@@ -1,10 +1,11 @@
-import { useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import {
   Activity,
   Crosshair,
   Film,
   History,
   Music,
+  RefreshCw,
   Settings,
 } from 'lucide-react';
 import {
@@ -12,11 +13,13 @@ import {
   type AppSettings,
   type AppView,
   type CalibrationProfile,
+  type LocalModelInfo,
   type NormalizedLandmark,
   type RecordedSession,
 } from './types/violin';
 import { loadCalibrationProfile } from './engine/calibration';
 import { deleteSession, listSessions, saveSession } from './storage/sessionDb';
+import { listInstalledLocalModels } from './ai/localModelManager';
 import { PracticeStudio } from './components/PracticeStudio';
 import { ReplayStudio } from './components/ReplayStudio';
 import { HistoryView } from './components/HistoryView';
@@ -43,6 +46,8 @@ export default function App() {
   );
   const [sessions, setSessions] = useState<RecordedSession[]>([]);
   const [selectedReplay, setSelectedReplay] = useState<RecordedSession | null>(null);
+  const [installedModels, setInstalledModels] = useState<LocalModelInfo[]>([]);
+  const [refreshingModels, setRefreshingModels] = useState(false);
 
   const [calibrationOpen, setCalibrationOpen] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
@@ -58,12 +63,55 @@ export default function App() {
     });
   }, []);
 
+  const refreshLocalModels = useCallback(async (curr: AppSettings) => {
+    if (
+      curr.provider !== 'ollama' &&
+      curr.provider !== 'lmstudio' &&
+      curr.provider !== 'custom-local'
+    ) {
+      setInstalledModels([]);
+      return;
+    }
+    setRefreshingModels(true);
+    try {
+      const list = await listInstalledLocalModels(
+        curr.provider,
+        curr.customLocalBaseUrl
+      );
+      setInstalledModels(list);
+    } finally {
+      setRefreshingModels(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    void refreshLocalModels(settings);
+  }, [settings.provider, settings.customLocalBaseUrl, refreshLocalModels]);
+
   const handleSaveSettings = (next: AppSettings) => {
     setSettings(next);
     try {
       localStorage.setItem(SETTINGS_STORAGE_KEY, JSON.stringify(next));
     } catch {
       // Ignore storage error
+    }
+  };
+
+  const handleQuickModelSelect = (value: string) => {
+    if (value === '__open_settings__') {
+      setSettingsOpen(true);
+      return;
+    }
+    if (value === '__offline__') {
+      handleSaveSettings({ ...settings, provider: 'offline' });
+      return;
+    }
+    if (settings.provider === 'ollama') {
+      handleSaveSettings({ ...settings, ollamaModel: value });
+    } else if (settings.provider === 'lmstudio') {
+      handleSaveSettings({ ...settings, lmstudioModel: value });
+    } else if (settings.provider === 'custom-local') {
+      handleSaveSettings({ ...settings, customLocalModel: value });
     }
   };
 
@@ -89,14 +137,32 @@ export default function App() {
     setView('replay');
   };
 
+  const activeModelValue =
+    settings.provider === 'ollama'
+      ? settings.ollamaModel
+      : settings.provider === 'lmstudio'
+        ? settings.lmstudioModel
+        : settings.provider === 'custom-local'
+          ? settings.customLocalModel
+          : settings.provider === 'gemini'
+            ? settings.geminiModel
+            : '離線規則教練';
+
   const providerLabel =
     settings.provider === 'ollama'
       ? `Ollama · ${settings.ollamaModel}`
       : settings.provider === 'lmstudio'
         ? `LM Studio · ${settings.lmstudioModel}`
-        : settings.provider === 'gemini'
-          ? `Gemini · ${settings.geminiModel}`
-          : '離線規則教練';
+        : settings.provider === 'custom-local'
+          ? `自訂本地 · ${settings.customLocalModel}`
+          : settings.provider === 'gemini'
+            ? `Gemini · ${settings.geminiModel}`
+            : '離線規則教練';
+
+  const isLocalLlmProvider =
+    settings.provider === 'ollama' ||
+    settings.provider === 'lmstudio' ||
+    settings.provider === 'custom-local';
 
   return (
     <div className="app-shell">
@@ -107,7 +173,7 @@ export default function App() {
           </div>
           <div>
             <div className="brand-title">ViolinMotion AI</div>
-            <div className="brand-subtitle">小提琴動作捕捉與 Gemma 4 教練</div>
+            <div className="brand-subtitle">小提琴動作捕捉 · {providerLabel}</div>
           </div>
         </div>
 
@@ -144,11 +210,49 @@ export default function App() {
             <span>{calibration ? '已校正基準線' : '5 秒個人校正'}</span>
           </button>
 
+          {isLocalLlmProvider && (
+            <div className="header-model-switcher" title="快速切換本機已安裝的模型">
+              <span
+                className={`status-dot ${installedModels.length > 0 ? 'good' : 'warning'}`}
+              />
+              <select
+                className="header-model-select"
+                aria-label="快速切換本地模型"
+                value={activeModelValue}
+                onChange={(e) => handleQuickModelSelect(e.target.value)}
+              >
+                {!installedModels.some((m) => m.name === activeModelValue) && (
+                  <option value={activeModelValue}>
+                    {settings.provider}: {activeModelValue}
+                  </option>
+                )}
+                {installedModels.map((m) => (
+                  <option key={m.name} value={m.name}>
+                    {m.name}
+                  </option>
+                ))}
+                <option value="__offline__">切換為離線規則教練</option>
+                <option value="__open_settings__">⚙️ 更換引擎 / 下載新本地模型...</option>
+              </select>
+              <button
+                className="header-refresh-btn"
+                onClick={() => void refreshLocalModels(settings)}
+                disabled={refreshingModels}
+                title="重新掃描本機已安裝模型"
+                aria-label="重新掃描本機已安裝模型"
+              >
+                <RefreshCw size={13} />
+              </button>
+            </div>
+          )}
+
           <button className="pill-btn" onClick={() => setSettingsOpen(true)}>
-            <span
-              className={`status-dot ${settings.provider === 'offline' ? 'offline' : 'good'}`}
-            />
-            <span>{providerLabel}</span>
+            {!isLocalLlmProvider && (
+              <span
+                className={`status-dot ${settings.provider === 'offline' ? 'offline' : 'good'}`}
+              />
+            )}
+            <span>{isLocalLlmProvider ? '模型與設定' : providerLabel}</span>
             <Settings size={14} />
           </button>
         </div>

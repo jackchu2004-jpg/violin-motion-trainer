@@ -1176,3 +1176,79 @@ select {
   width: 100%;
   overflow-x: auto;
 }
+
+/* Header Quick Local Model Switcher & Settings Model Manager */
+.header-model-switcher {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 10px;
+  border-radius: 999px;
+  background: var(--bg-card);
+  border: 1px solid var(--border-subtle);
+}
+
+.header-model-select {
+  background: transparent;
+  border: none;
+  color: var(--text-primary);
+  font-family: var(--font-mono);
+  font-size: 0.78rem;
+  font-weight: 600;
+  max-width: 190px;
+  cursor: pointer;
+}
+
+.header-model-select:focus {
+  outline: none;
+}
+
+.header-refresh-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--text-secondary);
+  padding: 2px;
+  border-radius: 50%;
+}
+
+.header-refresh-btn:hover {
+  color: var(--accent-gold);
+}
+
+.local-model-box {
+  padding: 12px;
+  border-radius: var(--radius-md);
+  background: rgba(255, 255, 255, 0.03);
+  border: 1px solid var(--border-subtle);
+  margin-bottom: 12px;
+}
+
+.model-chip-grid {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.model-choice-card {
+  display: inline-flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 2px;
+  padding: 7px 12px;
+  border-radius: var(--radius-sm);
+  background: var(--bg-card);
+  border: 1px solid var(--border-subtle);
+  color: var(--text-primary);
+  transition: all 0.15s ease;
+}
+
+.model-choice-card:hover {
+  border-color: var(--accent-amber);
+}
+
+.model-choice-card.active {
+  background: var(--accent-amber);
+  border-color: var(--accent-amber);
+  color: #111318;
+}

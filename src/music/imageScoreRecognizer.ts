@@ -52,9 +52,13 @@ export async function resolveOllamaModelName(preferredModel: string): Promise<st
     if (names.includes(target)) return target;
     const prefixMatch = names.find((n) => n.startsWith(`${target}:`));
     if (prefixMatch) return prefixMatch;
-    const gemma4Match = names.find((n) => n.toLowerCase().startsWith('gemma4'));
-    if (gemma4Match) return gemma4Match;
-    return names[0] ?? target;
+    // Only auto-fallback to another installed model when still using factory default "gemma4"
+    if (target === 'gemma4') {
+      const gemma4Match = names.find((n) => n.toLowerCase().startsWith('gemma4'));
+      if (gemma4Match) return gemma4Match;
+      return names[0] ?? target;
+    }
+    return target;
   } catch {
     return target;
   }
@@ -322,12 +326,21 @@ export async function recognizeScoreFromImage(
     return parseOmrJsonToScore(text, filename);
   }
 
-  if (settings.provider === 'lmstudio') {
-    const res = await fetchWithTimeout('/api/lmstudio/v1/chat/completions', {
+  if (settings.provider === 'lmstudio' || settings.provider === 'custom-local') {
+    const endpoint =
+      settings.provider === 'lmstudio'
+        ? '/api/lmstudio/v1/chat/completions'
+        : `${settings.customLocalBaseUrl.trim().replace(/\/$/, '')}/chat/completions`;
+    const modelName =
+      settings.provider === 'lmstudio'
+        ? settings.lmstudioModel || 'gemma-4'
+        : settings.customLocalModel || 'default';
+
+    const res = await fetchWithTimeout(endpoint, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
-        model: settings.lmstudioModel || 'gemma-4',
+        model: modelName,
         temperature: 0.1,
         messages: [
           { role: 'system', content: OMR_SYSTEM_PROMPT },
@@ -341,12 +354,12 @@ export async function recognizeScoreFromImage(
         ],
       }),
     });
-    if (!res.ok) throw new Error(`LM Studio 識譜失敗 (HTTP ${res.status})`);
+    if (!res.ok) throw new Error(`${settings.provider} 識譜失敗 (HTTP ${res.status})`);
     const data = (await res.json()) as {
       choices?: Array<{ message?: { content?: string } }>;
     };
     const text = data.choices?.[0]?.message?.content?.trim();
-    if (!text) throw new Error('LM Studio 回傳空白識譜內容');
+    if (!text) throw new Error('本地模型回傳空白識譜內容');
     return parseOmrJsonToScore(text, filename);
   }
 

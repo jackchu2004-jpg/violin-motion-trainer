@@ -139,6 +139,14 @@ export function PracticeStudio({
     pauseDetectorRef.current.setPauseThresholdSec(settings.autoPauseSec);
   }, [settings.autoPauseSec]);
 
+  useEffect(() => {
+    if (visionRef.current?.isReady()) {
+      void visionRef.current.setPoseVariant(settings.poseModelVariant, (msg) =>
+        setStatusMessage(msg)
+      );
+    }
+  }, [settings.poseModelVariant]);
+
   const stopAll = useCallback(() => {
     if (rafRef.current !== null) {
       cancelAnimationFrame(rafRef.current);
@@ -303,7 +311,10 @@ export function PracticeStudio({
       if (!visionRef.current) {
         visionRef.current = new MediaPipeVisionService();
       }
-      await visionRef.current.init((msg) => setStatusMessage(msg));
+      await visionRef.current.init(
+        (msg) => setStatusMessage(msg),
+        settingsRef.current.poseModelVariant
+      );
 
       analyzerRef.current.reset();
       pauseDetectorRef.current.reset();
