@@ -27,6 +27,41 @@ export class AccompanimentPlayer {
     return this.audioCtx;
   }
 
+  /**
+   * Must be called synchronously inside a user click/tap handler so Chrome, Safari,
+   * iPadOS, and embedded webviews unlock Web Audio playback immediately.
+   */
+  unlockAudio(): boolean {
+    const ctx = this.ensureAudioContext();
+    if (!ctx) return false;
+    try {
+      if (ctx.state === 'suspended') {
+        void ctx.resume();
+      }
+      // Play a silent 1-frame buffer to unlock iOS/Safari audio hardware
+      const silent = ctx.createBuffer(1, 1, ctx.sampleRate);
+      const src = ctx.createBufferSource();
+      src.buffer = silent;
+      src.connect(ctx.destination);
+      src.start(0);
+    } catch {
+      return false;
+    }
+    return true;
+  }
+
+  getAudioState(): AudioContextState | 'unavailable' {
+    if (!this.audioCtx) return 'unavailable';
+    return this.audioCtx.state;
+  }
+
+  playTestChime(): boolean {
+    const ok = this.unlockAudio();
+    if (!ok) return false;
+    this.playReferenceTone(440, 0.45);
+    return true;
+  }
+
   loadAudioFile(file: File): string {
     this.unloadAudioFile();
     const url = URL.createObjectURL(file);
@@ -137,10 +172,10 @@ export class AccompanimentPlayer {
     osc2.frequency.setValueAtTime(freq * 2, now);
     harmonicGain.gain.setValueAtTime(0.28, now);
 
-    const peak = 0.24 * Math.max(0.35, this.volume);
+    const peak = 0.36 * Math.max(0.5, this.volume);
     masterGain.gain.setValueAtTime(0.001, now);
-    masterGain.gain.linearRampToValueAtTime(peak, now + 0.022);
-    masterGain.gain.setValueAtTime(peak * 0.82, now + gateDur * 0.72);
+    masterGain.gain.linearRampToValueAtTime(peak, now + 0.018);
+    masterGain.gain.setValueAtTime(peak * 0.85, now + gateDur * 0.72);
     masterGain.gain.exponentialRampToValueAtTime(0.001, now + gateDur);
 
     osc1.connect(masterGain);

@@ -598,6 +598,8 @@ export function ScorePracticePanel({
               className="btn btn-primary btn-sm"
               disabled={isRecognizingImage || isGeneratingSong || !selectedScore}
               onClick={() => {
+                // Synchronously unlock Web Audio inside direct click gesture
+                playerRef.current.unlockAudio();
                 setLastSummary(null);
                 setLiveFeedback(null);
                 setIsPlaying(true);
@@ -693,10 +695,21 @@ export function ScorePracticePanel({
           </button>
           <button
             className={`speed-pill ${guideToneOn ? 'active' : ''}`}
-            onClick={() => setGuideToneOn((v) => !v)}
+            onClick={() => {
+              playerRef.current.unlockAudio();
+              setGuideToneOn((v) => !v);
+            }}
             title="同步播放曲譜練習輔助示範音，幫助對準音高與旋律"
           >
             {guideToneOn ? '練習輔助示範音：開' : '練習輔助示範音：關'}
+          </button>
+          <button
+            type="button"
+            className="speed-pill"
+            onClick={() => playerRef.current.playTestChime()}
+            title="播放 A4 (440 Hz) 測試聲音是否正常輸出"
+          >
+            🔊 試聽音效
           </button>
           <button
             className={`speed-pill ${showFingerboard ? 'active' : ''}`}
