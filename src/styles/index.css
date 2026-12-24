@@ -1252,3 +1252,43 @@ select {
   border-color: var(--accent-amber);
   color: #111318;
 }
+
+/* AI Song Name Search & Generate Bar */
+.song-search-bar {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 10px 12px;
+  border-radius: var(--radius-md);
+  background: rgba(255, 255, 255, 0.03);
+  border: 1px solid var(--border-subtle);
+}
+
+.song-search-input-wrap {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.song-search-input {
+  flex: 1;
+  min-width: 160px;
+  padding: 7px 10px;
+  border-radius: var(--radius-sm);
+  background: var(--bg-card);
+  border: 1px solid var(--border-subtle);
+  color: var(--text-primary);
+  font-size: 0.85rem;
+}
+
+.song-search-input:focus {
+  outline: none;
+  border-color: var(--accent-amber);
+}
+
+.song-quick-chips {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}

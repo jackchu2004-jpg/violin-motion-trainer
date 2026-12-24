@@ -8,6 +8,7 @@ import {
   Loader2,
   Music2,
   Play,
+  Search,
   Sparkles,
   Square,
   Trash2,
@@ -31,6 +32,7 @@ import {
   parseMxlBuffer,
 } from '../music/scoreParser';
 import {
+  generateScoreFromSongName,
   parseNoteSequenceShorthand,
   prepareImageForOmr,
   recognizeScoreFromImage,
@@ -115,6 +117,8 @@ export function ScorePracticePanel({
   } | null>(null);
 
   const [isRecognizingImage, setIsRecognizingImage] = useState(false);
+  const [songQuery, setSongQuery] = useState('');
+  const [isGeneratingSong, setIsGeneratingSong] = useState(false);
   const [omrNotice, setOmrNotice] = useState<string>('');
   const [importError, setImportError] = useState<string>('');
 
@@ -380,6 +384,37 @@ export function ScorePracticePanel({
     setLiveFeedback(null);
   };
 
+  const handleGenerateBySongName = async (overrideName?: string) => {
+    const query = (overrideName ?? songQuery).trim();
+    if (!query || isGeneratingSong || isRecognizingImage) return;
+    setSongQuery(query);
+    stopPlayback(false);
+    setIsGeneratingSong(true);
+    setImportError('');
+    setOmrNotice(
+      `✨ 正在請 AI（${settings.provider === 'ollama' ? settings.ollamaModel : settings.provider}）依歌名「${query}」生成小提琴練習旋律...`
+    );
+    try {
+      const generated = await generateScoreFromSongName(query, settings);
+      setScores((prev) => [generated, ...prev]);
+      setSelectedScoreId(generated.id);
+      setGuideToneOn(true);
+      setShowFingerboard(true);
+      setLastSummary(null);
+      setLiveFeedback(null);
+      setEditorOpen(false);
+      setOmrNotice(
+        `✅ 已生成「${generated.title}」（共 ${generated.notes.length} 個音符 · ${generated.beatsPerMeasure}/${generated.beatUnit} 拍 · ${generated.bpm} BPM）！點擊「開始跟譜練習」即可跟隨四色指板與輔助音練習，如有音符誤差可按「微調音符」。`
+      );
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      setOmrNotice('');
+      setImportError(`依歌名生成曲譜失敗（${msg}）。`);
+    } finally {
+      setIsGeneratingSong(false);
+    }
+  };
+
   const handleScoreFileUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     e.target.value = '';
@@ -530,7 +565,7 @@ export function ScorePracticePanel({
           <button
             className="btn btn-secondary btn-sm"
             onClick={() => scoreInputRef.current?.click()}
-            disabled={isPlaying || isRecognizingImage}
+            disabled={isPlaying || isRecognizingImage || isGeneratingSong}
           >
             <Upload size={14} />
             <span>匯入曲譜 / 圖片</span>
@@ -561,7 +596,7 @@ export function ScorePracticePanel({
           {!isPlaying ? (
             <button
               className="btn btn-primary btn-sm"
-              disabled={isRecognizingImage || !selectedScore}
+              disabled={isRecognizingImage || isGeneratingSong || !selectedScore}
               onClick={() => {
                 setLastSummary(null);
                 setLiveFeedback(null);
@@ -599,7 +634,11 @@ export function ScorePracticePanel({
           >
             {scores.map((s) => (
               <option key={s.id} value={s.id}>
-                {s.sourceType === 'image-omr' ? '📷 [AI識譜] ' : ''}
+                {s.sourceType === 'image-omr'
+                  ? '📷 [AI識譜] '
+                  : s.sourceType === 'ai-generated'
+                    ? '✨ [AI生成] '
+                    : ''}
                 {s.title}（原速 {s.bpm} BPM · {s.beatsPerMeasure}/{s.beatUnit}）
               </option>
             ))}
@@ -666,6 +705,57 @@ export function ScorePracticePanel({
           >
             {showFingerboard ? '指板按弦圖：開' : '指板按弦圖：關'}
           </button>
+        </div>
+      </div>
+
+      {/* Song Name AI Score Generator Bar */}
+      <div className="song-search-bar">
+        <div className="song-search-input-wrap">
+          <Search size={14} color="#94a3b8" />
+          <input
+            className="song-search-input"
+            value={songQuery}
+            disabled={isPlaying || isGeneratingSong || isRecognizingImage}
+            onChange={(e) => setSongQuery(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.key === 'Enter') {
+                e.preventDefault();
+                void handleGenerateBySongName();
+              }
+            }}
+            placeholder="輸入歌名由 AI 生成小提琴練習旋律（例如：茉莉花、Canon in D、Amazing Grace）"
+          />
+          <button
+            className="btn btn-primary btn-sm"
+            disabled={isPlaying || isGeneratingSong || isRecognizingImage || !songQuery.trim()}
+            onClick={() => void handleGenerateBySongName()}
+            style={{ whiteSpace: 'nowrap' }}
+          >
+            {isGeneratingSong ? (
+              <>
+                <Loader2 size={13} />
+                <span>生成中...</span>
+              </>
+            ) : (
+              <>
+                <Sparkles size={13} />
+                <span>AI 生成曲譜</span>
+              </>
+            )}
+          </button>
+        </div>
+        <div className="song-quick-chips">
+          {['茉莉花', 'Canon in D', 'Minuet in G', 'Amazing Grace', '生日快樂'].map((name) => (
+            <button
+              key={name}
+              type="button"
+              className="speed-pill"
+              disabled={isPlaying || isGeneratingSong || isRecognizingImage}
+              onClick={() => void handleGenerateBySongName(name)}
+            >
+              {name}
+            </button>
+          ))}
         </div>
       </div>
 

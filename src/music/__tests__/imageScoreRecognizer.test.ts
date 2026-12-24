@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { DEFAULT_SETTINGS } from '../../types/violin';
 import {
+  generateScoreFromSongName,
   parseNoteSequenceShorthand,
   parseOmrJsonToScore,
   recognizeScoreFromImage,
@@ -90,5 +91,45 @@ describe('imageScoreRecognizer (AI sheet music OMR & shorthand)', () => {
     expect(chatPayload!['think']).toBe(false);
     const msgs = chatPayload!['messages'] as Array<{ images?: string[] }>;
     expect(msgs[1].images).toEqual(['BASE64DATA']);
+  });
+
+  it('generates a playable violin score from a song title via Ollama JSON mode', async () => {
+    globalThis.fetch = vi.fn(async (url) => {
+      if (String(url).endsWith('/api/tags')) {
+        return new Response(
+          JSON.stringify({ models: [{ name: 'gemma4:latest' }] }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } }
+        );
+      }
+      return new Response(
+        JSON.stringify({
+          message: {
+            content: JSON.stringify({
+              title: 'Amazing Grace',
+              bpm: 80,
+              beatsPerMeasure: 3,
+              beatUnit: 4,
+              notes: [
+                { pitch: 'D4', beats: 1 },
+                { pitch: 'G4', beats: 2 },
+                { pitch: 'B4', beats: 1 },
+              ],
+            }),
+          },
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } }
+      );
+    }) as typeof fetch;
+
+    const score = await generateScoreFromSongName('Amazing Grace', {
+      ...DEFAULT_SETTINGS,
+      provider: 'ollama',
+      ollamaModel: 'gemma4',
+    });
+    expect(score.sourceType).toBe('ai-generated');
+    expect(score.title).toBe('Amazing Grace');
+    expect(score.beatsPerMeasure).toBe(3);
+    expect(score.notes).toHaveLength(3);
+    expect(score.notes[0].pitchName).toBe('D4');
   });
 });

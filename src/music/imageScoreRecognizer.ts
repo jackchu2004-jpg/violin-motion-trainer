@@ -29,6 +29,30 @@ Respond with ONLY valid JSON matching this exact schema (no markdown explanation
   ]
 }`;
 
+const TEXT_SCORE_SYSTEM_PROMPT = `You are a violin teacher and music arranger.
+Given a song title (in Traditional Chinese, Simplified Chinese, or English), output a playable, accurate first-position violin melody arrangement for practice (16 to 24 measures max, main recognizable theme).
+
+Rules:
+1. Keep pitches inside comfortable beginner/intermediate violin range (G3 to B5), transposing to a friendly key (e.g., G major, D major, A major, F major, Bb major, C major) if helpful.
+2. Use standard pitch names like "G3", "A3", "D4", "F#4", "A4", "Bb4", "C#5", "Eb5", "F#5", or "Rest" for rests.
+3. Use quarter-note beat durations (0.5 = eighth note, 1 = quarter note, 1.5 = dotted quarter, 2 = half note, 3 = dotted half note, 4 = whole note).
+4. Ensure each measure adds up cleanly to beatsPerMeasure.
+5. Set an appropriate practice BPM (e.g., 72 to 138).
+
+Respond with ONLY valid JSON matching this exact schema (no markdown explanation):
+{
+  "title": "Song Title",
+  "bpm": 92,
+  "beatsPerMeasure": 4,
+  "beatUnit": 4,
+  "notes": [
+    { "pitch": "D4", "beats": 1 },
+    { "pitch": "E4", "beats": 1 },
+    { "pitch": "F#4", "beats": 1 },
+    { "pitch": "G4", "beats": 1 }
+  ]
+}`;
+
 /**
  * Resolves the best matching installed Ollama model name when a user sets a base tag
  * like "gemma4" while Ollama has "gemma4:26b" installed.
@@ -396,4 +420,123 @@ export async function recognizeScoreFromImage(
   }
 
   throw new Error('未知的 AI Provider 設定');
+}
+
+/**
+ * Generates a playable first-position violin melody from a song name using the
+ * user's configured local (Ollama / LM Studio / Custom Local) or cloud (Gemini) LLM.
+ */
+export async function generateScoreFromSongName(
+  songName: string,
+  settings: AppSettings
+): Promise<ParsedScore> {
+  const cleanTitle = songName.trim();
+  if (!cleanTitle) {
+    throw new Error('請先輸入歌曲名稱');
+  }
+  if (settings.provider === 'offline') {
+    throw new Error('目前為純離線規則模式，無法由 AI 生成曲譜。請先於「模型與設定」切換至 Ollama 或 Gemini API。');
+  }
+
+  const userMsg = `Create a playable violin melody JSON for the song: "${cleanTitle}". Include the recognizable main theme (16 to 24 measures), accurate rhythm durations, and appropriate BPM/time signature.`;
+
+  let rawText = '';
+
+  if (settings.provider === 'ollama') {
+    const model = await resolveOllamaModelName(settings.ollamaModel);
+    const basePayload = {
+      model,
+      stream: false,
+      format: 'json',
+      options: { temperature: 0.2, num_predict: 2500 },
+      messages: [
+        { role: 'system', content: TEXT_SCORE_SYSTEM_PROMPT },
+        { role: 'user', content: userMsg },
+      ],
+    };
+
+    let res = await fetchWithTimeout('/api/ollama/api/chat', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ ...basePayload, think: false }),
+    });
+
+    if (res.status === 400) {
+      res = await fetchWithTimeout('/api/ollama/api/chat', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(basePayload),
+      });
+    }
+
+    if (!res.ok) {
+      throw new Error(`Ollama 生成曲譜失敗 (HTTP ${res.status})，請確認服務與模型 ${model} 正常`);
+    }
+    const data = (await res.json()) as { message?: { content?: string } };
+    rawText = data.message?.content?.trim() ?? '';
+  } else if (settings.provider === 'lmstudio' || settings.provider === 'custom-local') {
+    const endpoint =
+      settings.provider === 'lmstudio'
+        ? '/api/lmstudio/v1/chat/completions'
+        : `${settings.customLocalBaseUrl.trim().replace(/\/$/, '')}/chat/completions`;
+    const modelName =
+      settings.provider === 'lmstudio'
+        ? settings.lmstudioModel || 'gemma-4'
+        : settings.customLocalModel || 'default';
+
+    const res = await fetchWithTimeout(endpoint, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        model: modelName,
+        temperature: 0.2,
+        messages: [
+          { role: 'system', content: TEXT_SCORE_SYSTEM_PROMPT },
+          { role: 'user', content: userMsg },
+        ],
+      }),
+    });
+    if (!res.ok) throw new Error(`${settings.provider} 生成曲譜失敗 (HTTP ${res.status})`);
+    const data = (await res.json()) as {
+      choices?: Array<{ message?: { content?: string } }>;
+    };
+    rawText = data.choices?.[0]?.message?.content?.trim() ?? '';
+  } else if (settings.provider === 'gemini') {
+    if (!settings.geminiApiKey.trim()) {
+      throw new Error('請先於「模型與設定」填寫 Gemini API Key');
+    }
+    const url = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(settings.geminiModel)}:generateContent?key=${encodeURIComponent(settings.geminiApiKey.trim())}`;
+    const res = await fetchWithTimeout(url, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        generationConfig: {
+          responseMimeType: 'application/json',
+          temperature: 0.2,
+        },
+        contents: [
+          {
+            parts: [{ text: `${TEXT_SCORE_SYSTEM_PROMPT}\n\n${userMsg}` }],
+          },
+        ],
+      }),
+    });
+    if (!res.ok) throw new Error(`Gemini API 生成曲譜失敗 (HTTP ${res.status})`);
+    const data = (await res.json()) as {
+      candidates?: Array<{ content?: { parts?: Array<{ text?: string }> } }>;
+    };
+    rawText = data.candidates?.[0]?.content?.parts?.[0]?.text?.trim() ?? '';
+  }
+
+  if (!rawText) {
+    throw new Error('AI 回傳空白曲譜內容，請稍後再試或更換模型');
+  }
+
+  const parsed = parseOmrJsonToScore(rawText, cleanTitle);
+  return {
+    ...parsed,
+    id: `ai-${Date.now()}`,
+    title: parsed.title || cleanTitle,
+    sourceType: 'ai-generated',
+  };
 }
