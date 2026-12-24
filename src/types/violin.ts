@@ -196,6 +196,8 @@ export interface RecordedSession {
   videoMimeType?: string;
 }
 
+export type DrillCategory = 'scale' | 'posture';
+
 export interface DrillStep {
   label: string;
   targetString?: ViolinString;
@@ -204,6 +206,7 @@ export interface DrillStep {
 
 export interface DrillDefinition {
   id: string;
+  category: DrillCategory;
   title: string;
   subtitle: string;
   description: string;
@@ -211,6 +214,8 @@ export interface DrillDefinition {
   focusMetrics: MetricKey[];
   targetScore: number;
   defaultString?: ViolinString;
+  linkedScoreId?: string;
+  fingerPatternTag?: string;
   steps?: DrillStep[];
 }
 

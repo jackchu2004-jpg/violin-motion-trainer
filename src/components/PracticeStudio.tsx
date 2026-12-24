@@ -40,6 +40,7 @@ import { DrillsPanel } from './DrillsPanel';
 import {
   ScorePracticePanel,
   type ActiveScoreState,
+  type ScorePracticePanelHandle,
 } from './ScorePracticePanel';
 
 interface PracticeStudioProps {
@@ -86,6 +87,16 @@ export function PracticeStudio({
   const segmentStartRef = useRef<number>(performance.now());
 
   const [mode, setMode] = useState<'idle' | 'camera' | 'demo'>('idle');
+  const modeRef = useRef<'idle' | 'camera' | 'demo'>('idle');
+  const scorePanelRef = useRef<ScorePracticePanelHandle | null>(null);
+  const [startingDrillId, setStartingDrillId] = useState<string | null>(null);
+  const [liveScoreState, setLiveScoreState] = useState<ActiveScoreState>({
+    isPlaying: false,
+    score: null,
+    currentNote: null,
+    currentBeat: 0,
+    countInBeatsLeft: 0,
+  });
   const [statusMessage, setStatusMessage] = useState<string>('');
   const [errorMsg, setErrorMsg] = useState<string>('');
   const [micActive, setMicActive] = useState(false);
@@ -160,10 +171,13 @@ export function PracticeStudio({
       videoRef.current.srcObject = null;
     }
     pitchMonitorRef.current.stop();
+    scorePanelRef.current?.stopScorePlayback(false);
     setMicActive(false);
+    modeRef.current = 'idle';
     setMode('idle');
     setIsRecording(false);
     setActiveDrill(null);
+    activeDrillRef.current = null;
     setPauseCountdownSec(null);
     latestPoseRef.current = null;
     onTrackingChange(false);
@@ -277,7 +291,22 @@ export function PracticeStudio({
     [handleAnalyzeSegmentNow]
   );
 
-  const startCameraMode = async () => {
+  const startDemoMode = (noticeMsg = '') => {
+    setErrorMsg(noticeMsg);
+    stopAll();
+    analyzerRef.current.reset();
+    pauseDetectorRef.current.reset();
+    segmentTimelineRef.current = [];
+    segmentStartRef.current = performance.now();
+    setMicActive(true);
+    modeRef.current = 'demo';
+    setMode('demo');
+    onTrackingChange(true);
+  };
+
+  const startCameraMode = async (opts?: {
+    fallbackToDemo?: boolean;
+  }): Promise<{ activeMode: 'camera' | 'demo' | 'idle'; stream: MediaStream | null }> => {
     setErrorMsg('');
     stopAll();
     try {
@@ -321,8 +350,10 @@ export function PracticeStudio({
       segmentTimelineRef.current = [];
       segmentStartRef.current = performance.now();
       setStatusMessage('');
+      modeRef.current = 'camera';
       setMode('camera');
       onTrackingChange(true);
+      return { activeMode: 'camera', stream };
     } catch (err) {
       let detail = '未知錯誤';
       if (err instanceof DOMException) {
@@ -342,32 +373,29 @@ export function PracticeStudio({
       } else {
         detail = String(err);
       }
+      setStatusMessage('');
+      if (opts?.fallbackToDemo) {
+        startDemoMode(
+          `未能開啟攝影機（${detail}），已自動切換為「模擬展示模式」啟動練習菜單。`
+        );
+        return { activeMode: 'demo', stream: null };
+      }
       setErrorMsg(
         `無法啟動鏡頭追蹤（${detail}）。你也可以先點選「模擬展示模式」體驗完整功能。`
       );
-      setStatusMessage('');
       stopAll();
+      return { activeMode: 'idle', stream: null };
     }
   };
 
-  const startDemoMode = () => {
-    setErrorMsg('');
-    stopAll();
-    analyzerRef.current.reset();
-    pauseDetectorRef.current.reset();
-    segmentTimelineRef.current = [];
-    segmentStartRef.current = performance.now();
-    setMicActive(true);
-    setMode('demo');
-    onTrackingChange(true);
-  };
-
-  const handleStartRecording = (drill?: DrillDefinition) => {
-    if (mode === 'idle') return;
-    setErrorMsg('');
+  const beginRecordingSession = (
+    activeMode: 'camera' | 'demo',
+    stream: MediaStream | null,
+    drill?: DrillDefinition
+  ) => {
     let recordStream: MediaStream | null = null;
-    if (mode === 'camera' && streamRef.current) {
-      recordStream = streamRef.current;
+    if (activeMode === 'camera' && stream) {
+      recordStream = stream;
     }
 
     const modeName = drill ? drill.title : '自由練習鏡像';
@@ -377,14 +405,62 @@ export function PracticeStudio({
 
     if (drill) {
       setActiveDrill(drill);
+      activeDrillRef.current = drill;
       drillStartRef.current = performance.now();
       drillScoreAccRef.current = { sum: 0, count: 0 };
       setDrillElapsedSec(0);
       setDrillAvgScore(0);
-      if (drill.defaultString) {
-        setStringSelection(drill.defaultString);
+      if (drill.linkedScoreId) {
+        setStringSelection('AUTO');
+        scorePanelRef.current?.startScoreById(drill.linkedScoreId);
+      } else {
+        scorePanelRef.current?.stopScorePlayback(false);
+        if (drill.defaultString) {
+          setStringSelection(drill.defaultString);
+        }
       }
     }
+  };
+
+  const handleStartRecording = (drill?: DrillDefinition) => {
+    if (modeRef.current === 'idle') return;
+    setErrorMsg('');
+    beginRecordingSession(modeRef.current, streamRef.current, drill);
+  };
+
+  const handleSelectDrill = async (drill: DrillDefinition) => {
+    if (startingDrillId) return;
+    // Synchronously unlock Web Audio inside click gesture before any async work
+    scorePanelRef.current?.unlockAudio();
+    setStartingDrillId(drill.id);
+    try {
+      let currentMode = modeRef.current;
+      let currentStream = streamRef.current;
+      if (currentMode === 'idle') {
+        const started = await startCameraMode({ fallbackToDemo: true });
+        currentMode = started.activeMode;
+        currentStream = started.stream;
+      }
+      if (currentMode === 'idle') return;
+
+      if (recorderRef.current.isRecording()) {
+        await recorderRef.current.stop(performance.now());
+      }
+
+      beginRecordingSession(currentMode, currentStream, drill);
+      if (drill.linkedScoreId && typeof window !== 'undefined') {
+        window.scrollTo({ top: 0, behavior: 'smooth' });
+      }
+    } finally {
+      setStartingDrillId(null);
+    }
+  };
+
+  const handleStopDrill = async () => {
+    const musicalSummary = activeDrillRef.current?.linkedScoreId
+      ? scorePanelRef.current?.stopScorePlayback(false)
+      : undefined;
+    await handleStopRecordingAndAnalyze(musicalSummary);
   };
 
   // Main real-time 30 FPS processing loop
@@ -485,7 +561,9 @@ export function PracticeStudio({
         if (step?.targetString) {
           activeString = step.targetString;
         }
-        if (dElapsed >= drill.durationSec) {
+        // For scale drills linked to ScorePracticePanel, let score completion finish the drill
+        // so 60%–110% tempo adjustments are never cut off prematurely.
+        if (!drill.linkedScoreId && dElapsed >= drill.durationSec) {
           void handleStopRecordingAndAnalyze();
         }
       }
@@ -577,6 +655,9 @@ export function PracticeStudio({
               Math.round(drillScoreAccRef.current.sum / drillScoreAccRef.current.count)
             );
           }
+          if (drill.linkedScoreId) {
+            setLiveScoreState({ ...activeScoreRef.current });
+          }
         }
       }
     };
@@ -605,9 +686,11 @@ export function PracticeStudio({
     <div style={{ display: 'flex', flexDirection: 'column', gap: '18px' }}>
       {/* Top: Interactive Sheet Music, Accompaniment & Tempo/Pitch Comparator */}
       <ScorePracticePanel
+        ref={scorePanelRef}
         settings={settings}
         latestPitch={detectedPitch}
         isTrackingActive={mode !== 'idle'}
+        forceEmitSummaryOnComplete={Boolean(activeDrill?.linkedScoreId)}
         onActiveScoreChange={(st) => {
           activeScoreRef.current = st;
         }}
@@ -645,11 +728,11 @@ export function PracticeStudio({
                   </div>
                 )}
                 <div className="stage-cta-row">
-                  <button className="btn btn-primary" onClick={startCameraMode}>
+                  <button className="btn btn-primary" onClick={() => void startCameraMode()}>
                     <Camera size={17} />
                     <span>啟動鏡頭與麥克風</span>
                   </button>
-                  <button className="btn btn-secondary" onClick={startDemoMode}>
+                  <button className="btn btn-secondary" onClick={() => startDemoMode()}>
                     <PlayCircle size={17} />
                     <span>模擬展示模式（免鏡頭）</span>
                   </button>
@@ -677,6 +760,11 @@ export function PracticeStudio({
                         <Circle size={10} fill="#ef4444" color="#ef4444" />
                         REC {String(Math.floor(recordElapsedSec / 60)).padStart(2, '0')}:
                         {String(recordElapsedSec % 60).padStart(2, '0')}
+                      </span>
+                    )}
+                    {activeDrill && (
+                      <span className="hud-chip demo">
+                        🎯 {activeDrill.title}
                       </span>
                     )}
                   </div>
@@ -726,6 +814,13 @@ export function PracticeStudio({
               </>
             )}
           </div>
+
+          {/* Non-blocking notice when tracking is active (e.g. auto-fallback to demo mode) */}
+          {mode !== 'idle' && errorMsg && (
+            <div className="coach-fallback-note" style={{ marginBottom: 0 }}>
+              {errorMsg}
+            </div>
+          )}
 
           {/* Controls Bar */}
           <div className="controls-bar">
@@ -841,9 +936,11 @@ export function PracticeStudio({
             activeDrill={activeDrill}
             elapsedSec={drillElapsedSec}
             currentAvgScore={drillAvgScore}
-            onStartDrill={(drill) => handleStartRecording(drill)}
-            onStopDrill={() => handleStopRecordingAndAnalyze()}
-            disabled={mode === 'idle'}
+            isTrackingIdle={mode === 'idle'}
+            startingDrillId={startingDrillId}
+            activeScoreState={liveScoreState}
+            onStartDrill={(drill) => void handleSelectDrill(drill)}
+            onStopDrill={() => void handleStopDrill()}
           />
         </div>
       </div>

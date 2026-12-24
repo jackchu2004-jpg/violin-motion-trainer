@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { parseMidiBuffer, parseMusicXmlText } from '../scoreParser';
 import { BUILT_IN_SCORES } from '../builtInScores';
+import { BEGINNER_DRILLS } from '../../drills/drillDefinitions';
 import { assignViolinStringAndFinger, diatonicStepToMidi, midiToDiatonicStep } from '../noteUtils';
 import { STRING_COLORS } from '../stringColors';
 
@@ -111,5 +112,37 @@ describe('scoreParser (MusicXML & MIDI)', () => {
     }
     expect(diatonicStepToMidi(-99, 0)).toBe(55); // Clamped to G3
     expect(diatonicStepToMidi(99, 0)).toBe(84);  // Clamped to C6
+  });
+
+  it('supports preferredString 4th-finger placement and links all scale drills to built-in scale scores', () => {
+    // D4 (62) defaults to open D string, but maps to G-string 4th finger when preferredString is 'G'
+    expect(assignViolinStringAndFinger(62)).toMatchObject({
+      string: 'D',
+      finger: 0,
+      fingerLabel: '0',
+      semitoneOffset: 0,
+    });
+    expect(assignViolinStringAndFinger(62, 'G')).toMatchObject({
+      string: 'G',
+      finger: 4,
+      fingerLabel: '4',
+      semitoneOffset: 7,
+    });
+
+    const scaleDrills = BEGINNER_DRILLS.filter((d) => d.category === 'scale');
+    expect(scaleDrills.length).toBeGreaterThanOrEqual(4);
+
+    for (const drill of scaleDrills) {
+      expect(drill.linkedScoreId).toBeTruthy();
+      const linked = BUILT_IN_SCORES.find((s) => s.id === drill.linkedScoreId);
+      expect(linked).toBeDefined();
+      expect(linked!.notes.length).toBeGreaterThan(8);
+      expect(linked!.totalBeats % linked!.beatsPerMeasure).toBe(0);
+    }
+
+    // Verify C major 4th-finger scale includes explicit G-string 4th finger (D4)
+    const cScale = BUILT_IN_SCORES.find((s) => s.id === 'scale-c-major-4th-finger');
+    expect(cScale).toBeDefined();
+    expect(cScale!.notes.some((n) => n.midi === 62 && n.recommendedString === 'G' && n.fingerNumber === 4)).toBe(true);
   });
 });

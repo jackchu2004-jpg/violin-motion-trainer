@@ -700,6 +700,25 @@ select {
 }
 
 /* Drills Panel */
+.drill-filter-bar {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+  margin-bottom: 10px;
+}
+
+.drill-idle-tip {
+  margin-bottom: 10px;
+  padding: 8px 10px;
+  border-radius: var(--radius-sm);
+  background: rgba(229, 169, 60, 0.1);
+  border: 1px solid rgba(229, 169, 60, 0.28);
+  color: var(--accent-gold);
+  font-size: 0.76rem;
+  line-height: 1.45;
+}
+
 .drill-list {
   display: flex;
   flex-direction: column;
@@ -719,9 +738,14 @@ select {
   transition: all 0.16s ease;
 }
 
-.drill-card:hover {
+.drill-card:hover:not(:disabled) {
   border-color: rgba(229, 169, 60, 0.45);
   background: var(--bg-card-hover);
+}
+
+.drill-card:disabled {
+  opacity: 0.55;
+  cursor: wait;
 }
 
 .drill-card.active {
@@ -729,10 +753,30 @@ select {
   background: var(--accent-amber-soft);
 }
 
+.drill-title-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+  margin-bottom: 3px;
+}
+
 .drill-title {
   font-size: 0.9rem;
   font-weight: 700;
-  margin-bottom: 3px;
+}
+
+.drill-badge-scale {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 7px;
+  border-radius: 999px;
+  font-size: 0.7rem;
+  font-weight: 700;
+  color: #7dd3fc;
+  background: rgba(56, 189, 248, 0.14);
+  border: 1px solid rgba(56, 189, 248, 0.35);
 }
 
 .drill-desc {

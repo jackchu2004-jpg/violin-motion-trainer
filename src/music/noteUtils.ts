@@ -46,16 +46,47 @@ export interface ViolinFingerPlacement {
   positionHint: string;
 }
 
+const OPEN_STRING_MIDI: Record<ViolinString, number> = {
+  G: 55,
+  D: 62,
+  A: 69,
+  E: 76,
+};
+
 /**
  * Maps a MIDI note in 1st-position violin range (G3=55 .. B5=83+) to
  * its ergonomic string, beginner finger number (0=open, 1..4), exact semitone offset,
- * and pedagogical fingerboard placement hint (distinguishing low-1, low-2, high-2, etc.).
+ * and pedagogical fingerboard placement hint (distinguishing low-1, low-2, high-2, 4th finger, etc.).
+ * When `preferredString` is supplied and the pitch fits comfortably on that string (0..9 semitones),
+ * that string is honored (e.g. D4 on G string -> 4th finger).
  */
-export function assignViolinStringAndFinger(midi: number): ViolinFingerPlacement {
+export function assignViolinStringAndFinger(
+  midi: number,
+  preferredString?: ViolinString
+): ViolinFingerPlacement {
   let str: ViolinString;
   let openMidi: number;
 
-  if (midi < 62) {
+  if (preferredString) {
+    const prefOpen = OPEN_STRING_MIDI[preferredString];
+    const diff = Math.round(midi - prefOpen);
+    if (diff >= 0 && diff <= 9) {
+      str = preferredString;
+      openMidi = prefOpen;
+    } else if (midi < 62) {
+      str = 'G';
+      openMidi = 55;
+    } else if (midi < 69) {
+      str = 'D';
+      openMidi = 62;
+    } else if (midi < 76) {
+      str = 'A';
+      openMidi = 69;
+    } else {
+      str = 'E';
+      openMidi = 76;
+    }
+  } else if (midi < 62) {
     str = 'G';
     openMidi = 55; // G3
   } else if (midi < 69) {

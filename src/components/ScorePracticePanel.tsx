@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { forwardRef, useEffect, useImperativeHandle, useRef, useState } from 'react';
 import {
   Camera,
   Edit3,
@@ -74,10 +74,17 @@ export interface ActiveScoreState {
   countInBeatsLeft: number;
 }
 
+export interface ScorePracticePanelHandle {
+  unlockAudio: () => void;
+  startScoreById: (scoreId: string) => void;
+  stopScorePlayback: (emitSummary?: boolean) => MusicalAccuracySummary | undefined;
+}
+
 interface ScorePracticePanelProps {
   settings: AppSettings;
   latestPitch: PitchResult;
   isTrackingActive: boolean;
+  forceEmitSummaryOnComplete?: boolean;
   onActiveScoreChange: (state: ActiveScoreState) => void;
   onScoreRunCompleted: (summary: MusicalAccuracySummary) => void;
 }
@@ -112,13 +119,20 @@ function getAccuracyRingColor(result?: NoteComparisonResult): string | null {
   return '#f59e0b';
 }
 
-export function ScorePracticePanel({
-  settings,
-  latestPitch,
-  isTrackingActive,
-  onActiveScoreChange,
-  onScoreRunCompleted,
-}: ScorePracticePanelProps) {
+export const ScorePracticePanel = forwardRef<
+  ScorePracticePanelHandle,
+  ScorePracticePanelProps
+>(function ScorePracticePanel(
+  {
+    settings,
+    latestPitch,
+    isTrackingActive,
+    forceEmitSummaryOnComplete = false,
+    onActiveScoreChange,
+    onScoreRunCompleted,
+  },
+  ref
+) {
   const [scores, setScores] = useState<ParsedScore[]>(() => loadInitialScores());
   const [selectedScoreId, setSelectedScoreId] = useState<string>(
     () => loadInitialScores()[0]?.id ?? BUILT_IN_SCORES[0].id
@@ -258,7 +272,13 @@ export function ScorePracticePanel({
     const updatedNotes: ScoreNote[] = selectedScore.notes.map((n) => {
       const target = n.id === noteId ? mutate(n) : n;
       const isRest = target.isRest || target.midi < 0;
-      const sf = isRest ? undefined : assignViolinStringAndFinger(target.midi);
+      const pitchChanged = target.midi !== n.midi;
+      const sf = isRest
+        ? undefined
+        : assignViolinStringAndFinger(
+            target.midi,
+            pitchChanged ? undefined : target.recommendedString
+          );
       const rebuilt: ScoreNote = {
         ...target,
         midi: isRest ? -1 : target.midi,
@@ -307,7 +327,7 @@ export function ScorePracticePanel({
       ? selectedScore.notes.find((n) => n.id === selectedNoteId) ?? null
       : null;
 
-  const stopPlayback = (emitSummary = false) => {
+  const stopPlayback = (emitSummary = false): MusicalAccuracySummary | undefined => {
     setIsPlaying(false);
     setCountInLeft(0);
     playerRef.current.stopAccompaniment();
@@ -319,14 +339,42 @@ export function ScorePracticePanel({
       countInBeatsLeft: 0,
     });
 
-    if (emitSummary && comparatorRef.current) {
-      const summary = comparatorRef.current.summarize();
-      setLastSummary(summary);
+    let summary: MusicalAccuracySummary | undefined;
+    if (comparatorRef.current) {
+      summary = comparatorRef.current.summarize();
       if (summary.evaluatedNotes > 0) {
+        setLastSummary(summary);
+      }
+      if (emitSummary && (summary.evaluatedNotes > 0 || forceEmitSummaryOnComplete)) {
         onScoreRunCompleted(summary);
       }
     }
+    return summary;
   };
+
+  useImperativeHandle(ref, () => ({
+    unlockAudio: () => {
+      playerRef.current.unlockAudio();
+    },
+    startScoreById: (scoreId: string) => {
+      stopPlayback(false);
+      const existing = scores.find((s) => s.id === scoreId);
+      if (!existing) {
+        const builtin = BUILT_IN_SCORES.find((s) => s.id === scoreId);
+        if (builtin) {
+          setScores((prev) => [builtin, ...prev]);
+        }
+      }
+      setSelectedScoreId(scoreId);
+      setShowFingerboard(true);
+      setGuideToneOn(true);
+      setEditorOpen(false);
+      setLastSummary(null);
+      setLiveFeedback(null);
+      setIsPlaying(true);
+    },
+    stopScorePlayback: (emitSummary = false) => stopPlayback(emitSummary),
+  }));
 
   // Main score playback, metronome, guide tone & pitch/tempo comparison loop
   useEffect(() => {
@@ -1413,8 +1461,14 @@ export function ScorePracticePanel({
           <div className="musical-hud-label">
             {countInLeft > 0
               ? `預備拍倒數：${countInLeft}`
-              : liveFeedback?.targetNote
-                ? `目標音：${liveFeedback.targetNote.pitchName}（${liveFeedback.targetNote.recommendedString ?? ''}弦 ${liveFeedback.targetNote.fingerNumber ?? 0}指）`
+              : liveFeedback?.targetNote && !liveFeedback.targetNote.isRest
+                ? (() => {
+                    const p = assignViolinStringAndFinger(
+                      liveFeedback.targetNote.midi,
+                      liveFeedback.targetNote.recommendedString
+                    );
+                    return `目標音：${liveFeedback.targetNote.pitchName}（${p.string}弦 ${p.fingerLabel}指）`;
+                  })()
                 : latestPitch.noteName
                   ? `即時音高：${latestPitch.noteName} (${latestPitch.frequency?.toFixed(1)} Hz)`
                   : isTrackingActive
@@ -1514,7 +1568,7 @@ export function ScorePracticePanel({
       )}
     </div>
   );
-}
+});
 
 function SvgStaff({
   score,
@@ -1683,7 +1737,10 @@ function SvgStaff({
         const y = stepToY(step);
         const res = completedResults[n.id];
         const isActive = n.id === activeNoteId;
-        const placement = assignViolinStringAndFinger(displayMidi);
+        const placement = assignViolinStringAndFinger(
+          displayMidi,
+          isDraggingThis ? undefined : n.recommendedString
+        );
         const strColor = STRING_COLORS[placement.string].primary;
         const accuracyColor = getAccuracyRingColor(res);
         const noteColor = res?.intonationGrade === 'missed' && !editMode ? '#64748b' : strColor;

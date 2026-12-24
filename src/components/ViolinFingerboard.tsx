@@ -52,7 +52,14 @@ export function ViolinFingerboard({
         : null;
 
   const activePlacement =
-    activeMidi !== null ? assignViolinStringAndFinger(activeMidi) : null;
+    activeMidi !== null
+      ? assignViolinStringAndFinger(
+          activeMidi,
+          isScorePlaying && targetNote && !targetNote.isRest
+            ? targetNote.recommendedString
+            : undefined
+        )
+      : null;
   const activePitchName =
     isScorePlaying && targetNote && !targetNote.isRest
       ? targetNote.pitchName
@@ -61,7 +68,9 @@ export function ViolinFingerboard({
         : null;
 
   const nextPlacement =
-    nextNote && !nextNote.isRest ? assignViolinStringAndFinger(nextNote.midi) : null;
+    nextNote && !nextNote.isRest
+      ? assignViolinStringAndFinger(nextNote.midi, nextNote.recommendedString)
+      : null;
 
   const stringYMap: Record<ViolinString, number> = {
     E: 42,
