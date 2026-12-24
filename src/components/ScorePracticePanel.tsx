@@ -135,6 +135,10 @@ export function ScorePracticePanel({
   const [editBeatsPerMeasure, setEditBeatsPerMeasure] = useState(4);
   const [editShorthand, setEditShorthand] = useState('');
   const [selectedNoteId, setSelectedNoteId] = useState<string | null>(null);
+  const editorSnapshotRef = useRef<{
+    scores: ParsedScore[];
+    selectedScoreId: string;
+  } | null>(null);
 
   const [audioFileName, setAudioFileName] = useState<string | null>(null);
   const [audioVolume, setAudioVolume] = useState<number>(0.75);
@@ -195,12 +199,27 @@ export function ScorePracticePanel({
   }, [speedMultiplier]);
 
   const openEditorForScore = (sc: ParsedScore) => {
+    editorSnapshotRef.current = {
+      scores,
+      selectedScoreId,
+    };
     setEditTitle(sc.title);
     setEditBpm(sc.bpm);
     setEditBeatsPerMeasure(sc.beatsPerMeasure);
     setEditShorthand(serializeScoreToShorthand(sc));
     setSelectedNoteId(null);
     setEditorOpen(true);
+  };
+
+  const handleCancelEditor = () => {
+    if (editorSnapshotRef.current) {
+      setScores(editorSnapshotRef.current.scores);
+      setSelectedScoreId(editorSnapshotRef.current.selectedScoreId);
+      editorSnapshotRef.current = null;
+    }
+    setSelectedNoteId(null);
+    setEditorOpen(false);
+    setImportError('');
   };
 
   /**
@@ -568,6 +587,8 @@ export function ScorePracticePanel({
           : [updated, ...prev];
       });
       setSelectedScoreId(updated.id);
+      editorSnapshotRef.current = null;
+      setSelectedNoteId(null);
       setGuideToneOn(true);
       setEditorOpen(false);
       setOmrNotice(`✅ 已套用自訂／微調曲譜「${updated.title}」（共 ${updated.notes.length} 個音符），可立即播放輔助示範音！`);
@@ -660,7 +681,7 @@ export function ScorePracticePanel({
             <button
               className="btn btn-secondary btn-sm"
               onClick={() =>
-                editorOpen ? setEditorOpen(false) : openEditorForScore(selectedScore)
+                editorOpen ? handleCancelEditor() : openEditorForScore(selectedScore)
               }
               disabled={isPlaying}
             >
@@ -1003,8 +1024,8 @@ export function ScorePracticePanel({
             onChange={(e) => setEditShorthand(e.target.value)}
           />
           <div style={{ display: 'flex', justifyContent: 'flex-end', gap: '8px' }}>
-            <button className="btn btn-secondary btn-sm" onClick={() => setEditorOpen(false)}>
-              取消
+            <button className="btn btn-secondary btn-sm" onClick={handleCancelEditor}>
+              取消並還原
             </button>
             <button className="btn btn-primary btn-sm" onClick={handleApplyShorthandEdit}>
               套用並更新輔助音
