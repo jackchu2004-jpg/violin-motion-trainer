@@ -1292,3 +1292,21 @@ select {
   gap: 6px;
   flex-wrap: wrap;
 }
+
+/* Drag-and-Drop SVG Staff Note Editor Bar */
+.staff-edit-bar {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 9px 12px;
+  border-radius: var(--radius-sm);
+  background: var(--accent-amber-soft);
+  border: 1px solid rgba(229, 169, 60, 0.42);
+}
+
+.staff-edit-controls {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}

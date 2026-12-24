@@ -149,3 +149,17 @@ export function midiToDiatonicStep(midi: number): { step: number; accidental: '#
     accidental: entry.acc,
   };
 }
+
+/**
+ * Inverse of midiToDiatonicStep: converts a diatonic staff step (relative to C4=0)
+ * plus optional accidental (-1=b, 0=natural, +1=#) back to a MIDI pitch number,
+ * clamped to comfortable violin range (G3=55 .. C6=84).
+ */
+export function diatonicStepToMidi(step: number, alter: -1 | 0 | 1 = 0): number {
+  const clampedStep = Math.max(-3, Math.min(14, Math.round(step)));
+  const octaveOffset = Math.floor(clampedStep / 7);
+  const degree = ((clampedStep % 7) + 7) % 7;
+  const degreeSemitones = [0, 2, 4, 5, 7, 9, 11];
+  const midi = (octaveOffset + 5) * 12 + degreeSemitones[degree] + alter;
+  return Math.max(55, Math.min(84, midi));
+}

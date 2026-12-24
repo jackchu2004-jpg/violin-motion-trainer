@@ -43,7 +43,13 @@ import {
   type LiveComparisonFeedback,
 } from '../music/scoreComparator';
 import { AccompanimentPlayer } from '../music/accompanimentPlayer';
-import { assignViolinStringAndFinger, midiToDiatonicStep } from '../music/noteUtils';
+import {
+  assignViolinStringAndFinger,
+  diatonicStepToMidi,
+  midiToDiatonicStep,
+  midiToFreq,
+  midiToNoteName,
+} from '../music/noteUtils';
 import { STRING_COLORS } from '../music/stringColors';
 import { ViolinFingerboard } from './ViolinFingerboard';
 
@@ -122,12 +128,13 @@ export function ScorePracticePanel({
   const [omrNotice, setOmrNotice] = useState<string>('');
   const [importError, setImportError] = useState<string>('');
 
-  // Inline Shorthand Editor state
+  // Inline Shorthand Editor & Drag-and-Drop Staff Edit state
   const [editorOpen, setEditorOpen] = useState(false);
   const [editTitle, setEditTitle] = useState('');
   const [editBpm, setEditBpm] = useState(108);
   const [editBeatsPerMeasure, setEditBeatsPerMeasure] = useState(4);
   const [editShorthand, setEditShorthand] = useState('');
+  const [selectedNoteId, setSelectedNoteId] = useState<string | null>(null);
 
   const [audioFileName, setAudioFileName] = useState<string | null>(null);
   const [audioVolume, setAudioVolume] = useState<number>(0.75);
@@ -192,8 +199,77 @@ export function ScorePracticePanel({
     setEditBpm(sc.bpm);
     setEditBeatsPerMeasure(sc.beatsPerMeasure);
     setEditShorthand(serializeScoreToShorthand(sc));
+    setSelectedNoteId(null);
     setEditorOpen(true);
   };
+
+  /**
+   * Mutates a single note inside the currently selected score (cloning built-in
+   * scores to a custom editable copy on first edit) and syncs shorthand + localStorage.
+   */
+  const applyNoteMutation = (
+    noteId: string,
+    mutate: (note: ScoreNote) => ScoreNote,
+    previewTone = true
+  ) => {
+    if (!selectedScore) return;
+    const isCloning = selectedScore.sourceType === 'builtin';
+    const nextId = isCloning ? `custom-${Date.now()}` : selectedScore.id;
+    const nextTitle = isCloning ? `${selectedScore.title}（自訂微調）` : selectedScore.title;
+
+    let cursor = 0;
+    let previewFreq = 0;
+    const updatedNotes: ScoreNote[] = selectedScore.notes.map((n) => {
+      const target = n.id === noteId ? mutate(n) : n;
+      const isRest = target.isRest || target.midi < 0;
+      const sf = isRest ? undefined : assignViolinStringAndFinger(target.midi);
+      const rebuilt: ScoreNote = {
+        ...target,
+        midi: isRest ? -1 : target.midi,
+        isRest,
+        pitchName: isRest ? 'Rest' : midiToNoteName(target.midi),
+        frequency: isRest ? 0 : midiToFreq(target.midi),
+        recommendedString: sf?.string,
+        fingerNumber: sf?.finger,
+        startBeat: cursor,
+        measure: Math.floor(cursor / selectedScore.beatsPerMeasure) + 1,
+      };
+      if (n.id === noteId && !isRest) {
+        previewFreq = rebuilt.frequency;
+      }
+      cursor += rebuilt.durationBeats;
+      return rebuilt;
+    });
+
+    const updatedScore: ParsedScore = {
+      ...selectedScore,
+      id: nextId,
+      title: nextTitle,
+      sourceType: isCloning ? 'custom' : selectedScore.sourceType,
+      totalBeats: Math.max(cursor, selectedScore.beatsPerMeasure),
+      notes: updatedNotes,
+    };
+
+    setScores((prev) =>
+      isCloning
+        ? [updatedScore, ...prev]
+        : prev.map((s) => (s.id === selectedScore.id ? updatedScore : s))
+    );
+    if (isCloning) {
+      setSelectedScoreId(nextId);
+      setEditTitle(nextTitle);
+    }
+    setEditShorthand(serializeScoreToShorthand(updatedScore));
+    if (previewTone && previewFreq > 0) {
+      playerRef.current.unlockAudio();
+      playerRef.current.playReferenceTone(previewFreq, 0.28);
+    }
+  };
+
+  const selectedEditNote =
+    editorOpen && selectedScore && selectedNoteId
+      ? selectedScore.notes.find((n) => n.id === selectedNoteId) ?? null
+      : null;
 
   const stopPlayback = (emitSummary = false) => {
     setIsPlaying(false);
@@ -965,18 +1041,104 @@ export function ScorePracticePanel({
         </div>
       )}
 
-      {/* Interactive Playable SVG Staff */}
+      {/* Interactive Playable / Drag-and-Drop Editable SVG Staff */}
       {selectedScore && (
-        <div ref={scrollWrapRef} className="svg-score-scroll">
-          <SvgStaff
-            score={selectedScore}
-            currentBeat={currentBeat}
-            isPlaying={isPlaying}
-            countInLeft={countInLeft}
-            completedResults={liveFeedback?.completedResults ?? {}}
-            activeNoteId={liveFeedback?.targetNote?.id ?? null}
-          />
-        </div>
+        <>
+          {editorOpen && !isPlaying && (
+            <div className="staff-edit-bar">
+              <div style={{ fontSize: '0.8rem', color: 'var(--accent-gold)' }}>
+                🖱️ 拖曳編輯模式：直接在五線譜上<strong>上下拖曳音符</strong>調整音高（放開自動試聽），點擊音符可微調升降記號、拍長或轉休止符
+              </div>
+              {selectedEditNote && (
+                <div className="staff-edit-controls">
+                  <span className="hud-chip demo" style={{ fontSize: '0.76rem' }}>
+                    已選：M{selectedEditNote.measure} ·{' '}
+                    {selectedEditNote.isRest ? '休止符' : selectedEditNote.pitchName}（
+                    {selectedEditNote.durationBeats} 拍）
+                  </span>
+                  {!selectedEditNote.isRest && (
+                    <>
+                      <button
+                        type="button"
+                        className="speed-pill"
+                        onClick={() =>
+                          applyNoteMutation(selectedEditNote.id, (n) => ({
+                            ...n,
+                            midi: Math.max(55, n.midi - 1),
+                          }))
+                        }
+                      >
+                        ♭ -1半音
+                      </button>
+                      <button
+                        type="button"
+                        className="speed-pill"
+                        onClick={() =>
+                          applyNoteMutation(selectedEditNote.id, (n) => ({
+                            ...n,
+                            midi: Math.min(84, n.midi + 1),
+                          }))
+                        }
+                      >
+                        ♯ +1半音
+                      </button>
+                    </>
+                  )}
+                  {[0.5, 1, 1.5, 2, 3].map((dur) => (
+                    <button
+                      key={dur}
+                      type="button"
+                      className={`speed-pill ${selectedEditNote.durationBeats === dur ? 'active' : ''}`}
+                      onClick={() =>
+                        applyNoteMutation(
+                          selectedEditNote.id,
+                          (n) => ({ ...n, durationBeats: dur }),
+                          false
+                        )
+                      }
+                    >
+                      {dur}拍
+                    </button>
+                  ))}
+                  <button
+                    type="button"
+                    className="speed-pill"
+                    onClick={() =>
+                      applyNoteMutation(selectedEditNote.id, (n) =>
+                        n.isRest
+                          ? { ...n, isRest: false, midi: 69 }
+                          : { ...n, isRest: true, midi: -1 }
+                      )
+                    }
+                  >
+                    {selectedEditNote.isRest ? '轉音符 (A4)' : '轉休止符'}
+                  </button>
+                </div>
+              )}
+            </div>
+          )}
+
+          <div ref={scrollWrapRef} className="svg-score-scroll">
+            <SvgStaff
+              score={selectedScore}
+              currentBeat={currentBeat}
+              isPlaying={isPlaying}
+              countInLeft={countInLeft}
+              completedResults={liveFeedback?.completedResults ?? {}}
+              activeNoteId={liveFeedback?.targetNote?.id ?? null}
+              editMode={editorOpen && !isPlaying}
+              selectedNoteId={selectedNoteId}
+              onSelectNote={setSelectedNoteId}
+              onDragNotePitch={(noteId, newMidi, playPreview) =>
+                applyNoteMutation(
+                  noteId,
+                  (n) => ({ ...n, isRest: false, midi: newMidi }),
+                  playPreview
+                )
+              }
+            />
+          </div>
+        </>
       )}
 
       {/* Interactive 4-Color Violin Fingerboard Pressing Visualizer */}
@@ -1106,6 +1268,10 @@ function SvgStaff({
   countInLeft,
   completedResults,
   activeNoteId,
+  editMode = false,
+  selectedNoteId = null,
+  onSelectNote,
+  onDragNotePitch,
 }: {
   score: ParsedScore;
   currentBeat: number;
@@ -1113,18 +1279,65 @@ function SvgStaff({
   countInLeft: number;
   completedResults: Record<string, NoteComparisonResult>;
   activeNoteId: string | null;
+  editMode?: boolean;
+  selectedNoteId?: string | null;
+  onSelectNote?: (noteId: string | null) => void;
+  onDragNotePitch?: (noteId: string, newMidi: number, playPreview: boolean) => void;
 }) {
-  const height = 144;
+  const svgRef = useRef<SVGSVGElement | null>(null);
+  const [dragging, setDragging] = useState<{
+    noteId: string;
+    previewMidi: number;
+  } | null>(null);
+
+  const height = 148;
   const lineGap = 11;
   const e4Y = 96;
   const stepToY = (diatonicStep: number) => e4Y - (diatonicStep - 2) * (lineGap / 2);
+  const yToStep = (y: number) => Math.round(2 + (e4Y - y) / (lineGap / 2));
+
+  const getSvgY = (clientY: number): number => {
+    const svg = svgRef.current;
+    if (!svg) return e4Y;
+    const rect = svg.getBoundingClientRect();
+    return clientY - rect.top;
+  };
+
+  const handlePointerMove = (e: React.PointerEvent<SVGSVGElement>) => {
+    if (!editMode || !dragging) return;
+    const step = yToStep(getSvgY(e.clientY));
+    const newMidi = diatonicStepToMidi(step, 0);
+    if (newMidi !== dragging.previewMidi) {
+      setDragging({ noteId: dragging.noteId, previewMidi: newMidi });
+    }
+  };
+
+  const handlePointerUp = () => {
+    if (!dragging) return;
+    const { noteId, previewMidi } = dragging;
+    setDragging(null);
+    onDragNotePitch?.(noteId, previewMidi, true);
+  };
 
   const width = Math.max(680, STAFF_LEFT_PAD + score.totalBeats * BEAT_WIDTH + 60);
   const numMeasures = Math.ceil(score.totalBeats / score.beatsPerMeasure);
   const playheadX = STAFF_LEFT_PAD + currentBeat * BEAT_WIDTH;
 
   return (
-    <svg width={width} height={height} style={{ display: 'block' }}>
+    <svg
+      ref={svgRef}
+      width={width}
+      height={height}
+      style={{
+        display: 'block',
+        touchAction: editMode ? 'none' : 'auto',
+        userSelect: 'none',
+        cursor: dragging ? 'ns-resize' : 'default',
+      }}
+      onPointerMove={handlePointerMove}
+      onPointerUp={handlePointerUp}
+      onPointerLeave={handlePointerUp}
+    >
       {[2, 4, 6, 8, 10].map((st) => {
         const y = stepToY(st);
         return (
@@ -1173,28 +1386,52 @@ function SvgStaff({
 
       {score.notes.map((n) => {
         const x = STAFF_LEFT_PAD + n.startBeat * BEAT_WIDTH + 10;
-        if (n.isRest) {
+        const isSelected = editMode && n.id === selectedNoteId;
+        const isDraggingThis = dragging?.noteId === n.id;
+
+        if (n.isRest && !isDraggingThis) {
           return (
-            <path
+            <g
               key={n.id}
-              d={`M ${x - 2} 62 L ${x + 3} 69 L ${x - 3} 77 L ${x + 3} 85`}
-              fill="none"
-              stroke="#64748b"
-              strokeWidth={2}
-              strokeLinecap="round"
-              strokeLinejoin="round"
-            />
+              style={{ cursor: editMode ? 'pointer' : 'default' }}
+              onPointerDown={(e) => {
+                if (!editMode) return;
+                e.stopPropagation();
+                onSelectNote?.(n.id);
+              }}
+            >
+              {isSelected && (
+                <circle
+                  cx={x}
+                  cy={74}
+                  r={12}
+                  fill="rgba(244, 201, 107, 0.2)"
+                  stroke="#f4c96b"
+                  strokeWidth={1.5}
+                />
+              )}
+              <rect x={x - 10} y={56} width={20} height={36} fill="transparent" />
+              <path
+                d={`M ${x - 2} 62 L ${x + 3} 69 L ${x - 3} 77 L ${x + 3} 85`}
+                fill="none"
+                stroke={isSelected ? '#f4c96b' : '#64748b'}
+                strokeWidth={2}
+                strokeLinecap="round"
+                strokeLinejoin="round"
+              />
+            </g>
           );
         }
 
-        const { step, accidental } = midiToDiatonicStep(n.midi);
+        const displayMidi = isDraggingThis ? dragging.previewMidi : n.midi;
+        const { step, accidental } = midiToDiatonicStep(displayMidi);
         const y = stepToY(step);
         const res = completedResults[n.id];
         const isActive = n.id === activeNoteId;
-        const placement = assignViolinStringAndFinger(n.midi);
+        const placement = assignViolinStringAndFinger(displayMidi);
         const strColor = STRING_COLORS[placement.string].primary;
         const accuracyColor = getAccuracyRingColor(res);
-        const noteColor = res?.intonationGrade === 'missed' ? '#64748b' : strColor;
+        const noteColor = res?.intonationGrade === 'missed' && !editMode ? '#64748b' : strColor;
         const isHollow = n.durationBeats >= 2;
         const stemUp = step < 6;
 
@@ -1203,7 +1440,20 @@ function SvgStaff({
         for (let s = 12; s <= step; s += 2) ledgerSteps.push(s);
 
         return (
-          <g key={n.id}>
+          <g
+            key={n.id}
+            style={{ cursor: editMode ? 'ns-resize' : 'default' }}
+            onPointerDown={(e) => {
+              if (!editMode) return;
+              e.stopPropagation();
+              (e.currentTarget as Element).setPointerCapture?.(e.pointerId);
+              onSelectNote?.(n.id);
+              setDragging({ noteId: n.id, previewMidi: n.midi });
+            }}
+          >
+            {/* Larger invisible hit area for effortless drag & touch */}
+            {editMode && <rect x={x - 14} y={y - 16} width={28} height={32} fill="transparent" />}
+
             {ledgerSteps.map((ls) => (
               <line
                 key={ls}
@@ -1216,11 +1466,19 @@ function SvgStaff({
               />
             ))}
 
-            {isActive && (
-              <circle cx={x} cy={y} r={13} fill={strColor} fillOpacity={0.28} stroke="#ffffff" strokeWidth={1.2} />
+            {(isActive || isSelected || isDraggingThis) && (
+              <circle
+                cx={x}
+                cy={y}
+                r={isDraggingThis ? 15 : 13}
+                fill={strColor}
+                fillOpacity={isDraggingThis ? 0.36 : 0.24}
+                stroke={isSelected || isDraggingThis ? '#f4c96b' : '#ffffff'}
+                strokeWidth={isSelected || isDraggingThis ? 1.8 : 1.2}
+              />
             )}
 
-            {accuracyColor && !isActive && (
+            {accuracyColor && !isActive && !editMode && (
               <circle
                 cx={x}
                 cy={y}
@@ -1259,13 +1517,40 @@ function SvgStaff({
               />
             )}
 
+            {/* Floating pitch tooltip while dragging */}
+            {isDraggingThis && (
+              <g>
+                <rect
+                  x={x - 19}
+                  y={Math.max(4, y - 34)}
+                  width={38}
+                  height={16}
+                  rx={4}
+                  fill="#0d0f14"
+                  stroke="#f4c96b"
+                  strokeWidth={1}
+                />
+                <text
+                  x={x}
+                  y={Math.max(15.5, y - 22.5)}
+                  textAnchor="middle"
+                  fill="#f4c96b"
+                  fontSize="10"
+                  fontWeight="700"
+                  fontFamily="JetBrains Mono, monospace"
+                >
+                  {midiToNoteName(displayMidi)}
+                </text>
+              </g>
+            )}
+
             <text
               x={x}
-              y={132}
+              y={136}
               textAnchor="middle"
-              fill={isActive ? '#ffffff' : STRING_COLORS[placement.string].light}
+              fill={isActive || isSelected ? '#ffffff' : STRING_COLORS[placement.string].light}
               fontSize="10"
-              fontWeight={isActive ? '800' : '600'}
+              fontWeight={isActive || isSelected ? '800' : '600'}
               fontFamily="JetBrains Mono, Noto Sans TC, sans-serif"
             >
               {placement.string}
@@ -1280,7 +1565,7 @@ function SvgStaff({
           x1={playheadX}
           y1={16}
           x2={playheadX}
-          y2={120}
+          y2={122}
           stroke="#e5a93c"
           strokeWidth={2.5}
         />

@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { parseMidiBuffer, parseMusicXmlText } from '../scoreParser';
 import { BUILT_IN_SCORES } from '../builtInScores';
-import { assignViolinStringAndFinger } from '../noteUtils';
+import { assignViolinStringAndFinger, diatonicStepToMidi, midiToDiatonicStep } from '../noteUtils';
 import { STRING_COLORS } from '../stringColors';
 
 const SAMPLE_MUSICXML = `<?xml version="1.0" encoding="UTF-8"?>
@@ -102,5 +102,14 @@ describe('scoreParser (MusicXML & MIDI)', () => {
     expect(assignViolinStringAndFinger(72)).toMatchObject({ string: 'A', semitoneOffset: 3, fingerLabel: '低2' });
     expect(assignViolinStringAndFinger(73)).toMatchObject({ string: 'A', semitoneOffset: 4, fingerLabel: '2' });
     expect(assignViolinStringAndFinger(74)).toMatchObject({ string: 'A', semitoneOffset: 5, fingerLabel: '3' });
+  });
+
+  it('converts diatonic staff steps back to MIDI accurately for drag-and-drop note editing', () => {
+    for (const midi of [55, 62, 64, 65, 67, 69, 71, 72, 74, 76, 79, 81]) {
+      const { step } = midiToDiatonicStep(midi);
+      expect(diatonicStepToMidi(step, 0)).toBe(midi);
+    }
+    expect(diatonicStepToMidi(-99, 0)).toBe(55); // Clamped to G3
+    expect(diatonicStepToMidi(99, 0)).toBe(84);  // Clamped to C6
   });
 });
