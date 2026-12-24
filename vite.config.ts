@@ -1,9 +1,10 @@
 import { defineConfig } from 'vite';
 import react from '@vitejs/plugin-react';
+import { youtubeScorePlugin } from './vite.youtubePlugin';
 
 export default defineConfig({
   base: './',
-  plugins: [react()],
+  plugins: [react(), youtubeScorePlugin()],
   server: {
     port: 5173,
     proxy: {

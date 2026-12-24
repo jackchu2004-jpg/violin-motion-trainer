@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import {
+  Camera,
   Edit3,
   Eye,
   EyeOff,
@@ -16,6 +17,7 @@ import {
   Volume2,
   VolumeX,
   X,
+  Youtube,
 } from 'lucide-react';
 import type {
   AppSettings,
@@ -38,6 +40,17 @@ import {
   recognizeScoreFromImage,
   serializeScoreToShorthand,
 } from '../music/imageScoreRecognizer';
+import {
+  extractYouTubeVideoId,
+  fetchYouTubeAudioWav,
+  fetchYouTubeFrame,
+  fetchYouTubeInfo,
+  type YouTubeVideoInfo,
+} from '../music/youtubeService';
+import {
+  decodeWavToMonoFloat32,
+  transcribeAudioSamplesToScore,
+} from '../music/audioToScoreTranscriber';
 import {
   ScoreComparator,
   type LiveComparisonFeedback,
@@ -125,6 +138,10 @@ export function ScorePracticePanel({
   const [isRecognizingImage, setIsRecognizingImage] = useState(false);
   const [songQuery, setSongQuery] = useState('');
   const [isGeneratingSong, setIsGeneratingSong] = useState(false);
+  const [ytInfo, setYtInfo] = useState<YouTubeVideoInfo | null>(null);
+  const [showYtPlayer, setShowYtPlayer] = useState(true);
+  const [ytTimestampSec, setYtTimestampSec] = useState(15);
+  const [ytBusyAction, setYtBusyAction] = useState<'info' | 'frame' | 'audio' | null>(null);
   const [omrNotice, setOmrNotice] = useState<string>('');
   const [importError, setImportError] = useState<string>('');
 
@@ -479,9 +496,119 @@ export function ScorePracticePanel({
     setLiveFeedback(null);
   };
 
+  const isAnyBusy = isRecognizingImage || isGeneratingSong || ytBusyAction !== null;
+  const queryIsYouTubeUrl = extractYouTubeVideoId(songQuery) !== null;
+
+  const handleLoadYouTubeInfo = async (urlOverride?: string) => {
+    const raw = (urlOverride ?? songQuery).trim();
+    if (!raw || isAnyBusy) return;
+    stopPlayback(false);
+    setYtBusyAction('info');
+    setImportError('');
+    setOmrNotice('📺 正在讀取 YouTube 影片資訊...');
+    try {
+      const info = await fetchYouTubeInfo(raw);
+      setYtInfo(info);
+      setShowYtPlayer(true);
+      setOmrNotice(
+        `✅ 已載入 YouTube 影片「${info.title}」！請在下方選擇要「擷取畫面 AI 識譜」、「擷取音軌聽音采譜」或「依影片曲名快速生成」。`
+      );
+    } catch (err) {
+      setOmrNotice('');
+      setImportError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setYtBusyAction(null);
+    }
+  };
+
+  const handleExtractYouTubeFrameOmr = async () => {
+    if (!ytInfo || isAnyBusy) return;
+    stopPlayback(false);
+    setYtBusyAction('frame');
+    setImportError('');
+    setOmrNotice(
+      `📷 正在從 YouTube 影片第 ${ytTimestampSec} 秒擷取高清樂譜畫面並交由 AI 識譜...`
+    );
+    try {
+      const frame = await fetchYouTubeFrame(ytInfo.canonicalUrl, ytTimestampSec);
+      setVisualDoc({
+        name: `${ytInfo.cleanTitle} (${frame.timestampSec}s 截圖)`,
+        url: frame.imageDataUrl,
+        kind: 'image',
+        showPreview: true,
+        base64: frame.base64,
+        dataUrl: frame.imageDataUrl,
+      });
+      const recognized = await recognizeScoreFromImage(
+        frame.base64,
+        frame.imageDataUrl,
+        ytInfo.cleanTitle,
+        settings
+      );
+      const tagged: ParsedScore = {
+        ...recognized,
+        id: `ytf-${Date.now()}`,
+        title: `${ytInfo.cleanTitle} (${frame.timestampSec}s)`,
+        sourceType: 'youtube-frame',
+      };
+      setScores((prev) => [tagged, ...prev]);
+      setSelectedScoreId(tagged.id);
+      setGuideToneOn(true);
+      setShowFingerboard(true);
+      setLastSummary(null);
+      setLiveFeedback(null);
+      setEditorOpen(false);
+      setOmrNotice(
+        `✅ 已從 YouTube 第 ${frame.timestampSec} 秒畫面辨識出 ${tagged.notes.length} 個音符！可立即開始跟譜，或用「微調音符」直接拖曳修正個別音高。`
+      );
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      setOmrNotice('');
+      setImportError(`YouTube 畫面擷取或 AI 識譜失敗（${msg}）。`);
+    } finally {
+      setYtBusyAction(null);
+    }
+  };
+
+  const handleTranscribeYouTubeAudio = async () => {
+    if (!ytInfo || isAnyBusy) return;
+    stopPlayback(false);
+    setYtBusyAction('audio');
+    setImportError('');
+    setOmrNotice('🎧 正在擷取 YouTube 前 45 秒音軌並進行小提琴聽音采譜（約需 6～15 秒）...');
+    try {
+      const wavBuf = await fetchYouTubeAudioWav(ytInfo.canonicalUrl, 45);
+      const { samples, sampleRate } = decodeWavToMonoFloat32(wavBuf);
+      const transcribed = transcribeAudioSamplesToScore(samples, sampleRate, {
+        title: ytInfo.cleanTitle,
+        maxNotes: 48,
+      });
+      setScores((prev) => [transcribed, ...prev]);
+      setSelectedScoreId(transcribed.id);
+      setGuideToneOn(true);
+      setShowFingerboard(true);
+      setLastSummary(null);
+      setLiveFeedback(null);
+      setEditorOpen(false);
+      setOmrNotice(
+        `✅ 聽音采譜完成！已從「${ytInfo.cleanTitle}」音軌辨識出 ${transcribed.notes.length} 個音符（推估 ${transcribed.bpm} BPM），點擊「開始跟譜練習」即可搭配四色指板練琴，或用「微調音符」拖曳微調。`
+      );
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      setOmrNotice('');
+      setImportError(`YouTube 音軌聽音采譜失敗（${msg}）。`);
+    } finally {
+      setYtBusyAction(null);
+    }
+  };
+
   const handleGenerateBySongName = async (overrideName?: string) => {
     const query = (overrideName ?? songQuery).trim();
-    if (!query || isGeneratingSong || isRecognizingImage) return;
+    if (!query || isAnyBusy) return;
+    if (!overrideName && extractYouTubeVideoId(query) !== null) {
+      await handleLoadYouTubeInfo(query);
+      return;
+    }
     setSongQuery(query);
     stopPlayback(false);
     setIsGeneratingSong(true);
@@ -737,7 +864,11 @@ export function ScorePracticePanel({
                   ? '📷 [AI識譜] '
                   : s.sourceType === 'ai-generated'
                     ? '✨ [AI生成] '
-                    : ''}
+                    : s.sourceType === 'youtube-frame'
+                      ? '📺 [YT畫面識譜] '
+                      : s.sourceType === 'youtube-audio'
+                        ? '🎧 [YT聽音采譜] '
+                        : ''}
                 {s.title}（原速 {s.bpm} BPM · {s.beatsPerMeasure}/{s.beatUnit}）
               </option>
             ))}
@@ -818,14 +949,18 @@ export function ScorePracticePanel({
         </div>
       </div>
 
-      {/* Song Name AI Score Generator Bar */}
+      {/* Song Name & YouTube Link Bar */}
       <div className="song-search-bar">
         <div className="song-search-input-wrap">
-          <Search size={14} color="#94a3b8" />
+          {queryIsYouTubeUrl ? (
+            <Youtube size={16} color="#ef4444" />
+          ) : (
+            <Search size={14} color="#94a3b8" />
+          )}
           <input
             className="song-search-input"
             value={songQuery}
-            disabled={isPlaying || isGeneratingSong || isRecognizingImage}
+            disabled={isPlaying || isAnyBusy}
             onChange={(e) => setSongQuery(e.target.value)}
             onKeyDown={(e) => {
               if (e.key === 'Enter') {
@@ -833,18 +968,23 @@ export function ScorePracticePanel({
                 void handleGenerateBySongName();
               }
             }}
-            placeholder="輸入歌名由 AI 生成小提琴練習旋律（例如：茉莉花、Canon in D、Amazing Grace）"
+            placeholder="輸入歌名 或 貼上 YouTube 連結（如 https://youtu.be/...、茉莉花、Canon in D）"
           />
           <button
             className="btn btn-primary btn-sm"
-            disabled={isPlaying || isGeneratingSong || isRecognizingImage || !songQuery.trim()}
+            disabled={isPlaying || isAnyBusy || !songQuery.trim()}
             onClick={() => void handleGenerateBySongName()}
             style={{ whiteSpace: 'nowrap' }}
           >
-            {isGeneratingSong ? (
+            {isGeneratingSong || ytBusyAction === 'info' ? (
               <>
                 <Loader2 size={13} />
-                <span>生成中...</span>
+                <span>處理中...</span>
+              </>
+            ) : queryIsYouTubeUrl ? (
+              <>
+                <Youtube size={14} />
+                <span>載入 YouTube</span>
               </>
             ) : (
               <>
@@ -860,7 +1000,7 @@ export function ScorePracticePanel({
               key={name}
               type="button"
               className="speed-pill"
-              disabled={isPlaying || isGeneratingSong || isRecognizingImage}
+              disabled={isPlaying || isAnyBusy}
               onClick={() => void handleGenerateBySongName(name)}
             >
               {name}
@@ -868,6 +1008,100 @@ export function ScorePracticePanel({
           ))}
         </div>
       </div>
+
+      {/* 3-in-1 YouTube Score Extraction & Embedded Practice Player */}
+      {ytInfo && (
+        <div className="youtube-card">
+          <div className="youtube-card-header">
+            <div style={{ display: 'flex', alignItems: 'center', gap: '8px', minWidth: 0 }}>
+              <Youtube size={17} color="#ef4444" />
+              <div style={{ minWidth: 0 }}>
+                <div style={{ fontWeight: 700, fontSize: '0.88rem', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
+                  {ytInfo.title}
+                </div>
+                <div style={{ fontSize: '0.74rem', color: 'var(--text-secondary)' }}>
+                  頻道：{ytInfo.authorName} · 識別曲名：{ytInfo.cleanTitle}
+                </div>
+              </div>
+            </div>
+            <div className="btn-group">
+              <button
+                className="btn btn-secondary btn-sm"
+                onClick={() => setShowYtPlayer((v) => !v)}
+              >
+                {showYtPlayer ? <EyeOff size={13} /> : <Eye size={13} />}
+                <span>{showYtPlayer ? '收合影片' : '展開影片'}</span>
+              </button>
+              <button
+                className="btn btn-secondary btn-sm"
+                onClick={() => setYtInfo(null)}
+                title="關閉 YouTube 面板"
+              >
+                <X size={13} />
+              </button>
+            </div>
+          </div>
+
+          <div className="youtube-actions-bar">
+            <div className="youtube-frame-control">
+              <label style={{ fontSize: '0.78rem', color: 'var(--text-secondary)', display: 'inline-flex', alignItems: 'center', gap: '4px' }}>
+                秒數
+                <input
+                  type="number"
+                  min={0}
+                  max={3600}
+                  value={ytTimestampSec}
+                  disabled={isAnyBusy}
+                  onChange={(e) => setYtTimestampSec(Math.max(0, Number(e.target.value) || 0))}
+                  className="form-input"
+                  style={{ width: 62, padding: '4px 6px', fontSize: '0.78rem' }}
+                />
+                s
+              </label>
+              <button
+                className="btn btn-secondary btn-sm"
+                disabled={isPlaying || isAnyBusy}
+                onClick={() => void handleExtractYouTubeFrameOmr()}
+                title="適合畫面上有五線譜的 YouTube 教學片：擷取指定秒數畫面並用 AI 辨識樂譜"
+              >
+                {ytBusyAction === 'frame' ? <Loader2 size={13} /> : <Camera size={13} />}
+                <span>{ytBusyAction === 'frame' ? '畫面識譜中...' : '擷取畫面 AI 識譜'}</span>
+              </button>
+            </div>
+
+            <button
+              className="btn btn-secondary btn-sm"
+              disabled={isPlaying || isAnyBusy}
+              onClick={() => void handleTranscribeYouTubeAudio()}
+              title="適合純小提琴獨奏／示範影片：擷取前 45 秒音軌自動聽音轉成五線譜"
+            >
+              {ytBusyAction === 'audio' ? <Loader2 size={13} /> : <Headphones size={13} />}
+              <span>{ytBusyAction === 'audio' ? '聽音采譜中...' : '擷取音軌聽音采譜 (45s)'}</span>
+            </button>
+
+            <button
+              className="btn btn-primary btn-sm"
+              disabled={isPlaying || isAnyBusy}
+              onClick={() => void handleGenerateBySongName(ytInfo.cleanTitle)}
+              title="最快方式：直接依 YouTube 影片曲名請 AI 生成第一把位練習譜"
+            >
+              {isGeneratingSong ? <Loader2 size={13} /> : <Sparkles size={13} />}
+              <span>依影片曲名快速生成</span>
+            </button>
+          </div>
+
+          {showYtPlayer && (
+            <div className="youtube-embed-wrap">
+              <iframe
+                src={`https://www.youtube-nocookie.com/embed/${ytInfo.videoId}?rel=0`}
+                title={ytInfo.title}
+                allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture"
+                allowFullScreen
+              />
+            </div>
+          )}
+        </div>
+      )}
 
       {/* Reference Image / PDF Preview Bar & Collapsible Viewer */}
       {visualDoc && (
